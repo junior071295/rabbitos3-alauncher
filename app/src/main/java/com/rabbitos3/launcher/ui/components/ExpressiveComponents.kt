@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,18 @@ fun Modifier.safeBottomAndCutoutPadding(): Modifier = composed {
         WindowInsets.navigationBars.union(
             WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
         )
+    )
+}
+
+/**
+ * Smoothly raises the bottom dock with the IME keyboard while preventing double-padding
+ * with navigationBars and still respecting the display cutout.
+ */
+fun Modifier.safeImeAndBottomCutoutPadding(): Modifier = composed {
+    this.windowInsetsPadding(
+        WindowInsets.ime
+            .union(WindowInsets.navigationBars)
+            .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
     )
 }
 

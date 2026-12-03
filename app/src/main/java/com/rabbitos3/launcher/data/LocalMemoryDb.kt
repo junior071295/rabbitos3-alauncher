@@ -30,16 +30,26 @@ data class KnowledgeItem(
     val id: Long = 0L,
     val topic: String,
     val summary: String,
-    val source: String = "gemini_distill",
+    val source: String = "web_research",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class ThoughtItem(
+    val id: Long = 0L,
+    val type: String = "idea", // "goal" | "idea" | "task" | "reflection"
+    val content: String,
+    val done: Boolean = false,
+    val source: String = "auto",
     val createdAt: Long = System.currentTimeMillis()
 )
 
 /**
- * Local SQLite vault for Justin storing:
- * 1) Unified continuous conversation stream (Gemini Cloud + LiteRT-LM Offline)
- * 2) Personal Memory Vault (user facts & preferences)
- * 3) Distilled Offline Knowledge Base (general knowledge automatically learned while online for offline RAG)
- * 4) Imported Gemini Context / Saved Info profile
+ * Justin's local SQLite mind (v3):
+ * 1) Unified continuous conversation stream (Gemini Online + LiteRT-LM Offline)
+ * 2) Personal Memory Vault (facts about the user)
+ * 3) Organized Thoughts (goals, ideas, checkable tasks, reflections)
+ * 4) Distilled Offline Knowledge Base (anticipatory web research for offline RAG)
+ * 5) Evolving Living Portrait, Daily Advice & Gemini Saved Context
  */
 class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -82,6 +92,18 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         )
         db.execSQL(
             """
+            CREATE TABLE thoughts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE kv_context (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
@@ -93,15 +115,27 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
-            runCatching {
-                db.execSQL("ALTER TABLE messages ADD COLUMN learned_knowledge TEXT")
-            }
+            runCatching { db.execSQL("ALTER TABLE messages ADD COLUMN learned_knowledge TEXT") }
             db.execSQL(
                 """
                 CREATE TABLE IF NOT EXISTS knowledge (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     topic TEXT NOT NULL,
                     summary TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS thoughts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    type TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0,
                     source TEXT NOT NULL,
                     created_at INTEGER NOT NULL
                 )
@@ -125,6 +159,19 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return writableDatabase.insert("messages", null, values)
     }
 
+    fun updateMessageAnnotations(
+        messageId: Long,
+        savedMemories: List<String>,
+        learnedKnowledge: List<String>
+    ) {
+        if (messageId <= 0L) return
+        val values = ContentValues().apply {
+            put("saved_memories", JSONArray(savedMemories).toString())
+            put("learned_knowledge", JSONArray(learnedKnowledge).toString())
+        }
+        writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString()))
+    }
+
     fun getRecentMessages(limit: Int = 80): List<ChatMessage> {
         val list = mutableListOf<ChatMessage>()
         val cursor = readableDatabase.rawQuery(
@@ -134,8 +181,6 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         )
         cursor.use { c ->
             while (c.moveToNext()) {
-                val mems = parseStringList(c.getString(5))
-                val knows = parseStringList(c.getString(6))
                 list.add(
                     ChatMessage(
                         id = c.getLong(0),
@@ -143,8 +188,8 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                         content = c.getString(2),
                         engine = c.getString(3),
                         imagePath = c.getString(4),
-                        savedMemories = mems,
-                        learnedKnowledge = knows,
+                        savedMemories = parseStringList(c.getString(5)),
+                        learnedKnowledge = parseStringList(c.getString(6)),
                         createdAt = c.getLong(7)
                     )
                 )
@@ -161,7 +206,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     fun addMemory(fact: String, category: String = "general", source: String = "manual"): Long {
         val clean = fact.trim()
-        if (clean.isBlank()) return -1L
+        if (clean.length < 4) return -1L
         val normalized = clean.lowercase()
         if (getAllMemories().any { it.fact.trim().lowercase() == normalized }) return -1L
 
@@ -200,10 +245,9 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return list
     }
 
-    fun getRelevantMemories(query: String, maxItems: Int = 18): List<MemoryItem> {
+    fun getRelevantMemories(query: String, maxItems: Int = 20): List<MemoryItem> {
         val all = getAllMemories()
         if (all.size <= maxItems) return all
-
         val queryTokens = tokenize(query)
         return all.mapIndexed { idx, item ->
             val overlap = queryTokens.count { it in tokenize(item.fact) }
@@ -216,12 +260,68 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             .map { it.first }
     }
 
+    // ── Organized Thoughts (Goals, Ideas, Tasks, Reflections) ──
+
+    fun addThought(type: String, content: String, source: String = "auto"): Long {
+        val clean = content.trim()
+        if (clean.length < 4) return -1L
+        val validType = when (type.lowercase().trim()) {
+            "goal", "meta" -> "goal"
+            "task", "pendiente", "todo" -> "task"
+            "reflection", "reflexion", "reflexión" -> "reflection"
+            else -> "idea"
+        }
+        val norm = clean.lowercase()
+        if (getAllThoughts().any { it.content.trim().lowercase() == norm }) return -1L
+
+        val values = ContentValues().apply {
+            put("type", validType)
+            put("content", clean)
+            put("done", 0)
+            put("source", source)
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("thoughts", null, values)
+    }
+
+    fun toggleThoughtDone(id: Long, done: Boolean) {
+        val values = ContentValues().apply { put("done", if (done) 1 else 0) }
+        writableDatabase.update("thoughts", values, "id = ?", arrayOf(id.toString()))
+    }
+
+    fun deleteThought(id: Long) {
+        writableDatabase.delete("thoughts", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun getAllThoughts(): List<ThoughtItem> {
+        val list = mutableListOf<ThoughtItem>()
+        val cursor = readableDatabase.rawQuery(
+            "SELECT id, type, content, done, source, created_at FROM thoughts ORDER BY done ASC, created_at DESC",
+            null
+        )
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ThoughtItem(
+                        id = c.getLong(0),
+                        type = c.getString(1),
+                        content = c.getString(2),
+                        done = c.getInt(3) == 1,
+                        source = c.getString(4),
+                        createdAt = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
     // ── Distilled General Knowledge for Offline RAG ──
 
-    fun addKnowledge(topic: String, summary: String, source: String = "gemini_distill"): Long {
+    fun addKnowledge(topic: String, summary: String, source: String = "web_research"): Long {
         val cleanTopic = topic.trim().ifBlank { "general" }
         val cleanSummary = summary.trim()
-        if (cleanSummary.length < 6) return -1L
+        if (cleanSummary.length < 8) return -1L
 
         val existing = getAllKnowledge()
         val normSummary = cleanSummary.lowercase()
@@ -233,11 +333,11 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             put("source", source)
             put("created_at", System.currentTimeMillis())
         }
-        // Keep local knowledge store lean & fast (cap at 300 most recent cards)
         val rowId = writableDatabase.insert("knowledge", null, values)
-        if (existing.size >= 300) {
+        // Dedicated device: store up to 600 rich offline knowledge cards
+        if (existing.size >= 600) {
             writableDatabase.execSQL(
-                "DELETE FROM knowledge WHERE id NOT IN (SELECT id FROM knowledge ORDER BY created_at DESC LIMIT 300)"
+                "DELETE FROM knowledge WHERE id NOT IN (SELECT id FROM knowledge ORDER BY created_at DESC LIMIT 600)"
             )
         }
         return rowId
@@ -269,12 +369,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return list
     }
 
-    /**
-     * Local on-device RAG retrieval: picks the top general knowledge cards matching the user's
-     * offline question so a compact local model (Qwen3/Gemma) can answer with up-to-date facts
-     * distilled automatically while Justin was online!
-     */
-    fun getRelevantKnowledge(query: String, maxItems: Int = 8): List<KnowledgeItem> {
+    fun getRelevantKnowledge(query: String, maxItems: Int = 10): List<KnowledgeItem> {
         val all = getAllKnowledge()
         if (all.isEmpty()) return emptyList()
         val queryTokens = tokenize(query)
@@ -282,7 +377,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return all.mapIndexed { idx, item ->
             val tokens = tokenize("${item.topic} ${item.summary}")
             val overlap = queryTokens.count { it in tokens }
-            val recencyBoost = if (idx < 4) 1 else 0
+            val recencyBoost = if (idx < 6) 1 else 0
             item to (overlap * 6 + recencyBoost)
         }
             .filter { it.second > 0 || queryTokens.isEmpty() }
@@ -291,12 +386,12 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             .map { it.first }
     }
 
-    // ── Gemini Personal Context ──
+    // ── KV Context (Gemini Saved Info, Living Portrait, Daily Advice, Research Queue) ──
 
-    fun getGeminiContextProfile(): String {
+    private fun getKv(key: String): String {
         val cursor = readableDatabase.rawQuery(
             "SELECT value FROM kv_context WHERE key = ?",
-            arrayOf(KEY_GEMINI_PROFILE)
+            arrayOf(key)
         )
         cursor.use { c ->
             if (c.moveToFirst()) return c.getString(0) ?: ""
@@ -304,81 +399,92 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return ""
     }
 
-    fun setGeminiContextProfile(text: String) {
+    private fun setKv(key: String, value: String) {
         val values = ContentValues().apply {
-            put("key", KEY_GEMINI_PROFILE)
-            put("value", text.trim())
+            put("key", key)
+            put("value", value.trim())
             put("updated_at", System.currentTimeMillis())
         }
-        writableDatabase.insertWithOnConflict(
-            "kv_context",
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_REPLACE
-        )
+        writableDatabase.insertWithOnConflict("kv_context", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    // ── Unified System Prompt Builder (Online Gemini & Offline LiteRT-LM) ──
+    fun getGeminiContextProfile(): String = getKv(KEY_GEMINI_PROFILE)
+    fun setGeminiContextProfile(text: String) = setKv(KEY_GEMINI_PROFILE, text)
+
+    fun getLivingPortrait(): String = getKv(KEY_LIVING_PORTRAIT)
+    fun setLivingPortrait(text: String) = setKv(KEY_LIVING_PORTRAIT, text)
+
+    fun getDailyAdvice(): String = getKv(KEY_DAILY_ADVICE)
+    fun setDailyAdvice(text: String) = setKv(KEY_DAILY_ADVICE, text)
+
+    fun getAnticipatedTopics(): List<String> =
+        parseStringList(getKv(KEY_ANTICIPATED_TOPICS).ifBlank { "[]" })
+
+    fun setAnticipatedTopics(topics: List<String>) {
+        val cleaned = topics.map { it.trim() }.filter { it.length >= 3 }.distinct().take(12)
+        setKv(KEY_ANTICIPATED_TOPICS, JSONArray(cleaned).toString())
+    }
+
+    // ── Unified System Prompt (Online Gemini & Offline LiteRT-LM) ──
 
     fun buildUnifiedSystemPrompt(
         userQuery: String,
         isLocalOffline: Boolean,
-        includeRecentTranscript: Boolean,
-        enableAutoLearnKnowledge: Boolean = true
+        includeRecentTranscript: Boolean
     ): String {
         val geminiProfile = getGeminiContextProfile()
-        val memories = getRelevantMemories(
-            query = userQuery,
-            maxItems = if (isLocalOffline) 8 else 24
-        )
-        val offlineKnowledge = if (isLocalOffline) {
-            getRelevantKnowledge(query = userQuery, maxItems = 8)
-        } else {
-            emptyList()
-        }
+        val portrait = getLivingPortrait()
+        val memories = getRelevantMemories(userQuery, maxItems = if (isLocalOffline) 8 else 25)
+        val openThoughts = getAllThoughts().filter { !it.done }.take(if (isLocalOffline) 6 else 14)
+        val relevantKnowledge = getRelevantKnowledge(userQuery, maxItems = if (isLocalOffline) 8 else 12)
 
         return buildString {
             appendLine(
-                "You are Justin, the user's personal pocket AI assistant running natively on their dedicated Pixel 4a."
+                "You are Justin, a dedicated personal AI companion and thought-partner living on the user's Pixel 4a."
             )
             appendLine(
-                "Be warm, sharp, concise, and natural—optimized for voice and quick reading. " +
-                    "Always reply in the same language the user speaks (Spanish or English)."
+                "Your mission: know the user more deeply every day, keep their thoughts/goals/ideas organized, " +
+                    "give genuinely thoughtful, honest, actionable advice when helpful, and answer clearly and concisely for voice or mobile reading. " +
+                    "Always reply in the user's language (Spanish or English)."
             )
-
             if (!isLocalOffline) {
                 appendLine(
-                    "If the user shares a durable personal fact, preference, name, or asks you to remember something, " +
-                        "append on a new line at the end: [MEMORY: concise personal fact]."
+                    "You have live Google Search access—use it whenever the user asks about current events, facts, tutorials, or anything worth researching."
                 )
-                if (enableAutoLearnKnowledge) {
-                    appendLine(
-                        "If your answer contains a useful, reusable general-knowledge fact, up-to-date news summary, " +
-                            "definition, or practical tip that would help Justin's offline AI later, ALSO append at most 1-2 lines at the end: " +
-                            "[KNOWLEDGE: short topic | concise reusable fact under 180 chars]."
-                    )
-                }
+            }
+
+            if (portrait.isNotBlank()) {
+                appendLine()
+                appendLine("=== JUSTIN'S EVOLVING PORTRAIT OF THE USER ===")
+                appendLine(portrait.take(if (isLocalOffline) 650 else 2_000))
             }
 
             if (geminiProfile.isNotBlank()) {
                 appendLine()
-                appendLine("=== USER GEMINI CONTEXT & SAVED INFO ===")
-                val limit = if (isLocalOffline) 900 else 6_000
-                appendLine(geminiProfile.take(limit))
+                appendLine("=== USER'S GEMINI CONTEXT & SAVED INFO ===")
+                appendLine(geminiProfile.take(if (isLocalOffline) 700 else 5_000))
+            }
+
+            if (openThoughts.isNotEmpty()) {
+                appendLine()
+                appendLine("=== USER'S ORGANIZED THOUGHTS, GOALS & OPEN TASKS ===")
+                openThoughts.forEach { t ->
+                    appendLine("- [${t.type.uppercase()}] ${t.content}")
+                }
             }
 
             if (memories.isNotEmpty()) {
                 appendLine()
-                appendLine("=== PERSONAL LOCAL MEMORY ===")
+                appendLine("=== PERSONAL MEMORY VAULT ===")
                 memories.forEach { m ->
                     appendLine("- ${m.fact}")
                 }
             }
 
-            if (offlineKnowledge.isNotEmpty()) {
+            if (relevantKnowledge.isNotEmpty()) {
                 appendLine()
-                appendLine("=== GENERAL KNOWLEDGE LEARNED ONLINE (USE WHEN RELEVANT) ===")
-                offlineKnowledge.forEach { k ->
+                appendLine("=== RESEARCHED KNOWLEDGE BASE (AVAILABLE OFFLINE TOO) ===")
+                relevantKnowledge.forEach { k ->
                     appendLine("- [${k.topic}] ${k.summary}")
                 }
             }
@@ -391,7 +497,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                     appendLine("=== RECENT CONVERSATION CONTINUITY ===")
                     recent.forEach { msg ->
                         val label = if (msg.role == "user") "User" else "Justin (${msg.engine})"
-                        appendLine("$label: ${msg.content.take(360)}")
+                        appendLine("$label: ${msg.content.take(350)}")
                     }
                 }
             }
@@ -402,36 +508,46 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     fun exportBackupJson(): String {
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("assistant", "Justin")
         root.put("exported_at", System.currentTimeMillis())
         root.put("gemini_context", getGeminiContextProfile())
+        root.put("living_portrait", getLivingPortrait())
+        root.put("daily_advice", getDailyAdvice())
 
-        val memArr = JSONArray()
-        getAllMemories().forEach { m ->
-            memArr.put(
-                JSONObject().apply {
+        root.put("memories", JSONArray().apply {
+            getAllMemories().forEach { m ->
+                put(JSONObject().apply {
                     put("fact", m.fact)
                     put("category", m.category)
                     put("source", m.source)
                     put("created_at", m.createdAt)
-                }
-            )
-        }
-        root.put("memories", memArr)
+                })
+            }
+        })
 
-        val knowArr = JSONArray()
-        getAllKnowledge().forEach { k ->
-            knowArr.put(
-                JSONObject().apply {
+        root.put("thoughts", JSONArray().apply {
+            getAllThoughts().forEach { t ->
+                put(JSONObject().apply {
+                    put("type", t.type)
+                    put("content", t.content)
+                    put("done", t.done)
+                    put("source", t.source)
+                    put("created_at", t.createdAt)
+                })
+            }
+        })
+
+        root.put("knowledge", JSONArray().apply {
+            getAllKnowledge().forEach { k ->
+                put(JSONObject().apply {
                     put("topic", k.topic)
                     put("summary", k.summary)
                     put("source", k.source)
                     put("created_at", k.createdAt)
-                }
-            )
-        }
-        root.put("knowledge", knowArr)
+                })
+            }
+        })
         return root.toString(2)
     }
 
@@ -443,27 +559,28 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
             if (parsed != null) {
                 var imported = 0
-                val profile = parsed.optString("gemini_context", "")
-                if (profile.isNotBlank()) {
-                    setGeminiContextProfile(profile)
-                    imported++
+                parsed.optString("gemini_context", "").takeIf { it.isNotBlank() }?.let {
+                    setGeminiContextProfile(it); imported++
                 }
-                val memArr = parsed.optJSONArray("memories")
-                if (memArr != null) {
-                    for (i in 0 until memArr.length()) {
-                        val obj = memArr.optJSONObject(i) ?: continue
-                        if (addMemory(obj.optString("fact", ""), obj.optString("category", "general"), "imported") > 0) {
-                            imported++
-                        }
+                parsed.optString("living_portrait", "").takeIf { it.isNotBlank() }?.let {
+                    setLivingPortrait(it); imported++
+                }
+                parsed.optJSONArray("memories")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (addMemory(obj.optString("fact", ""), obj.optString("category", "general"), "imported") > 0) imported++
                     }
                 }
-                val knowArr = parsed.optJSONArray("knowledge")
-                if (knowArr != null) {
-                    for (i in 0 until knowArr.length()) {
-                        val obj = knowArr.optJSONObject(i) ?: continue
-                        if (addKnowledge(obj.optString("topic", "general"), obj.optString("summary", ""), "imported") > 0) {
-                            imported++
-                        }
+                parsed.optJSONArray("thoughts")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (addThought(obj.optString("type", "idea"), obj.optString("content", ""), "imported") > 0) imported++
+                    }
+                }
+                parsed.optJSONArray("knowledge")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (addKnowledge(obj.optString("topic", "general"), obj.optString("summary", ""), "imported") > 0) imported++
                     }
                 }
                 return imported
@@ -493,7 +610,10 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     private companion object {
         const val DB_NAME = "rabbit_os3_memory.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
         const val KEY_GEMINI_PROFILE = "gemini_personal_context"
+        const val KEY_LIVING_PORTRAIT = "justin_living_portrait"
+        const val KEY_DAILY_ADVICE = "justin_daily_advice"
+        const val KEY_ANTICIPATED_TOPICS = "justin_anticipated_topics"
     }
 }

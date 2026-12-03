@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -99,7 +98,10 @@ class MainActivity : ComponentActivity() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            runOnUiThread { refreshSnapshot() }
+            runOnUiThread {
+                refreshSnapshot()
+                coordinator.runSilentIdleResearchIfDue(hasInternet = true)
+            }
         }
 
         override fun onLost(network: Network) {
@@ -183,7 +185,6 @@ class MainActivity : ComponentActivity() {
                     memoryVaultOpenState.value -> memoryVaultOpenState.value = false
                     voiceController.state.value.isListening -> voiceController.stopListening()
                     coordinator.state.value.isThinking -> coordinator.cancelGeneration()
-                    // Dedicated Home launcher: absorb back press
                 }
             }
         })
@@ -194,6 +195,7 @@ class MainActivity : ComponentActivity() {
             val settingsOpen by settingsOpenState.collectAsState()
             val memoryOpen by memoryVaultOpenState.collectAsState()
             val assistantState by coordinator.state.collectAsState()
+            val learningState by coordinator.learningEngine.activity.collectAsState()
             val voiceState by voiceController.state.collectAsState()
             val localStatus by localEngine.status.collectAsState()
             val downloadState by modelDownloadManager.state.collectAsState()
@@ -219,10 +221,14 @@ class MainActivity : ComponentActivity() {
                     if (config.shakeForSettings) shakeDetector.start() else shakeDetector.stop()
                 }
 
-                LaunchedEffect(settingsOpen) {
-                    val intervalMs = if (settingsOpen) 2_500L else 12_000L
+                // Periodic telemetry + autonomous background web learning while idle on Wi-Fi
+                LaunchedEffect(settingsOpen, snapshot.hasInternet, config.autoLearnOfflineKnowledge) {
+                    val intervalMs = if (settingsOpen) 2_500L else 15_000L
                     while (true) {
                         refreshSnapshot()
+                        if (snapshot.hasInternet && config.autoLearnOfflineKnowledge) {
+                            coordinator.runSilentIdleResearchIfDue(hasInternet = true)
+                        }
                         delay(intervalMs)
                     }
                 }
@@ -232,18 +238,18 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .background(cs.background)
                 ) {
+                    // NOTE: No outer imePadding() here—AssistantWorkspace handles IME+NavBar union cleanly
+                    // so the chat list always scrolls smoothly right above the keyboard without double-padding!
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .imePadding()
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         if (config.showStatusBar) {
                             JustinStatusBar(
                                 snapshot = snapshot,
                                 engineBadgeText = engineBadge,
                                 isLocalOfflineMode = isLocalOfflineMode,
-                                isBusy = assistantState.isThinking || localStatus.isLoading || voiceState.isListening || assistantState.isDistillingKnowledge,
-                                totalKnowledgeCount = assistantState.memories.size + assistantState.knowledge.size,
+                                isBusy = assistantState.isThinking || localStatus.isLoading || voiceState.isListening || learningState.isActive,
+                                totalKnowledgeCount = assistantState.memories.size + assistantState.knowledge.size + assistantState.thoughts.count { !it.done },
                                 onCycleRoutingMode = {
                                     systemController.vibrateTick(config.hapticsEnabled)
                                     val next = when (config.routingMode) {
@@ -276,12 +282,12 @@ class MainActivity : ComponentActivity() {
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .let { base ->
-                                    // Always respect Pixel 4a punch-hole cutout even when top status bar is hidden
                                     if (!config.showStatusBar) base.safeTopAndCutoutPadding() else base
                                 }
                         ) {
                             AssistantWorkspace(
                                 uiState = assistantState,
+                                learningState = learningState,
                                 voiceState = voiceState,
                                 localStatus = localStatus,
                                 config = config,
@@ -335,7 +341,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Justin Memory & Offline Knowledge Vault
+                    // Justin's Mind Overlay (Thoughts, Advice, Living Portrait, Offline Web Research, Memories, Gemini Context)
                     AnimatedVisibility(
                         visible = memoryOpen,
                         enter = fadeIn() + slideInVertically(
@@ -349,12 +355,20 @@ class MainActivity : ComponentActivity() {
                     ) {
                         MemoryVaultOverlay(
                             geminiContext = assistantState.geminiContext,
+                            livingPortrait = assistantState.livingPortrait,
+                            dailyAdvice = assistantState.dailyAdvice,
+                            thoughts = assistantState.thoughts,
                             memories = assistantState.memories,
                             knowledge = assistantState.knowledge,
+                            anticipatedTopics = assistantState.anticipatedTopics,
                             studyTopics = config.studyTopics,
-                            isDistillingKnowledge = assistantState.isDistillingKnowledge,
+                            isDistillingKnowledge = assistantState.isDistillingKnowledge || learningState.isActive,
                             isOnline = snapshot.hasInternet,
                             onSaveGeminiContext = { coordinator.updateGeminiContext(it) },
+                            onAddThought = { type, content -> coordinator.addManualThought(type, content) },
+                            onToggleThoughtDone = { id, done -> coordinator.toggleThoughtDone(id, done) },
+                            onDeleteThought = { coordinator.deleteThought(it) },
+                            onRefreshAdvice = { done -> coordinator.refreshPersonalAdvice(snapshot.hasInternet, done) },
                             onAddMemory = { fact, cat -> coordinator.addManualMemory(fact, cat) },
                             onDeleteMemory = { coordinator.deleteMemory(it) },
                             onDeleteKnowledge = { coordinator.deleteKnowledge(it) },
@@ -442,6 +456,9 @@ class MainActivity : ComponentActivity() {
         refreshInstalledModels()
         val cfg = launcherPrefs.config.value
         if (cfg.shakeForSettings) shakeDetector.start()
+        if (snapshotState.value.hasInternet && cfg.autoLearnOfflineKnowledge) {
+            coordinator.runSilentIdleResearchIfDue(hasInternet = true)
+        }
     }
 
     override fun onPause() {

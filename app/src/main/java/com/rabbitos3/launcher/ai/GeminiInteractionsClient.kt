@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -22,8 +23,8 @@ sealed interface GeminiStreamEvent {
 }
 
 /**
- * Lightweight streaming REST client for Google's Gemini Interactions API (v1).
- * Uses zero external HTTP dependencies to keep APK size minimal.
+ * Lightweight REST client for Google's Gemini Interactions API (v1).
+ * Supports both real-time SSE streaming (for chat) and unary calls (for Justin's background reflection & web research).
  */
 class GeminiInteractionsClient {
 
@@ -36,18 +37,7 @@ class GeminiInteractionsClient {
         imageFile: File? = null,
         enableGoogleSearch: Boolean = true
     ): Flow<GeminiStreamEvent> = flow {
-        val url = URL(ENDPOINT_V1)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            doInput = true
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("Accept", "text/event-stream")
-            setRequestProperty("x-goog-api-key", apiKey.trim())
-        }
-
+        val conn = openConnection(apiKey, streaming = true)
         try {
             val payload = buildRequestJson(
                 model = model,
@@ -55,7 +45,8 @@ class GeminiInteractionsClient {
                 systemInstruction = systemInstruction,
                 previousInteractionId = previousInteractionId,
                 imageFile = imageFile,
-                enableGoogleSearch = enableGoogleSearch
+                enableGoogleSearch = enableGoogleSearch,
+                stream = true
             )
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -77,7 +68,6 @@ class GeminiInteractionsClient {
             }
 
             var capturedId: String? = null
-            var emittedAnyText = false
 
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 val dataBuffer = StringBuilder()
@@ -107,7 +97,6 @@ class GeminiInteractionsClient {
                                         },
                                         onText = { chunk ->
                                             if (chunk.isNotEmpty()) {
-                                                emittedAnyText = true
                                                 emit(GeminiStreamEvent.TextDelta(chunk))
                                             }
                                         },
@@ -126,17 +115,95 @@ class GeminiInteractionsClient {
                 }
             }
 
-            if (!emittedAnyText) {
-                emit(GeminiStreamEvent.Completed(capturedId))
-            } else {
-                emit(GeminiStreamEvent.Completed(capturedId))
-            }
+            emit(GeminiStreamEvent.Completed(capturedId))
         } catch (e: Exception) {
-            emit(GeminiStreamEvent.Error(e.message ?: "Network error talking to Gemini"))
+            emit(GeminiStreamEvent.Error(e.message ?: "Error de red con Gemini"))
         } finally {
             conn.disconnect()
         }
     }.flowOn(Dispatchers.IO)
+
+    /**
+     * Non-streaming unary Interactions API v1 call used by Justin's BackgroundLearningEngine
+     * for silent reflection, thought organization, and proactive Google Search web research.
+     */
+    suspend fun createInteractionUnary(
+        apiKey: String,
+        model: String,
+        userText: String,
+        systemInstruction: String,
+        enableGoogleSearch: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val conn = openConnection(apiKey, streaming = false)
+        try {
+            val payload = buildRequestJson(
+                model = model,
+                userText = userText,
+                systemInstruction = systemInstruction,
+                previousInteractionId = null,
+                imageFile = null,
+                enableGoogleSearch = enableGoogleSearch,
+                stream = false
+            )
+            payload.put("store", false)
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val statusCode = conn.responseCode
+            if (statusCode !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull().orEmpty()
+                return@withContext Result.failure(IllegalStateException(parseApiError(statusCode, errBody)))
+            }
+
+            val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val text = extractOutputTextFromSteps(responseBody)
+            Result.success(text)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun openConnection(apiKey: String, streaming: Boolean): HttpURLConnection =
+        (URL(ENDPOINT_V1).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            doInput = true
+            connectTimeout = 20_000
+            readTimeout = 90_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (streaming) {
+                setRequestProperty("Accept", "text/event-stream")
+            } else {
+                setRequestProperty("Accept", "application/json")
+            }
+            setRequestProperty("x-goog-api-key", apiKey.trim())
+        }
+
+    private fun extractOutputTextFromSteps(rawJson: String): String {
+        val obj = JSONObject(rawJson)
+        val steps = obj.optJSONArray("steps") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: continue
+            if (step.optString("type") == "model_output") {
+                val content = step.optJSONArray("content") ?: continue
+                for (j in 0 until content.length()) {
+                    val part = content.optJSONObject(j) ?: continue
+                    if (part.optString("type") == "text") {
+                        sb.append(part.optString("text", ""))
+                    }
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
 
     private suspend fun handleSsePayload(
         eventName: String?,
@@ -151,27 +218,22 @@ class GeminiInteractionsClient {
 
         when (eventType) {
             "interaction.created" -> {
-                val id = obj.optJSONObject("interaction")?.optString("id")
-                    ?.takeIf { it.isNotBlank() }
+                val id = obj.optJSONObject("interaction")?.optString("id")?.takeIf { it.isNotBlank() }
                 if (id != null) onId(id)
             }
-
             "step.start" -> {
                 val step = obj.optJSONObject("step") ?: return
                 if (step.optString("type") == "model_output") {
-                    val content = step.optJSONArray("content")
-                    if (content != null) {
-                        for (i in 0 until content.length()) {
-                            val item = content.optJSONObject(i) ?: continue
-                            if (item.optString("type") == "text") {
-                                val text = item.optString("text", "")
-                                if (text.isNotEmpty()) onText(text)
-                            }
+                    val content = step.optJSONArray("content") ?: return
+                    for (i in 0 until content.length()) {
+                        val item = content.optJSONObject(i) ?: continue
+                        if (item.optString("type") == "text") {
+                            val text = item.optString("text", "")
+                            if (text.isNotEmpty()) onText(text)
                         }
                     }
                 }
             }
-
             "step.delta" -> {
                 val delta = obj.optJSONObject("delta") ?: return
                 if (delta.optString("type") == "text") {
@@ -179,16 +241,13 @@ class GeminiInteractionsClient {
                     if (text.isNotEmpty()) onText(text)
                 }
             }
-
             "interaction.completed" -> {
-                val interaction = obj.optJSONObject("interaction")
-                val id = interaction?.optString("id")?.takeIf { it.isNotBlank() }
+                val id = obj.optJSONObject("interaction")?.optString("id")?.takeIf { it.isNotBlank() }
                 onCompleted(id)
             }
-
             "error" -> {
                 val msg = obj.optJSONObject("error")?.optString("message")
-                    ?: obj.optString("message", "Gemini stream error")
+                    ?: obj.optString("message", "Error en streaming de Gemini")
                 onError(msg)
             }
         }
@@ -200,11 +259,12 @@ class GeminiInteractionsClient {
         systemInstruction: String,
         previousInteractionId: String?,
         imageFile: File?,
-        enableGoogleSearch: Boolean
+        enableGoogleSearch: Boolean,
+        stream: Boolean
     ): JSONObject {
         val root = JSONObject()
         root.put("model", model)
-        root.put("stream", true)
+        root.put("stream", stream)
 
         if (systemInstruction.isNotBlank()) {
             root.put("system_instruction", systemInstruction)
@@ -216,22 +276,20 @@ class GeminiInteractionsClient {
         if (imageFile != null && imageFile.exists()) {
             val bytes = imageFile.readBytes()
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val inputArr = JSONArray().apply {
-                put(
-                    JSONObject().apply {
+            root.put(
+                "input",
+                JSONArray().apply {
+                    put(JSONObject().apply {
                         put("type", "text")
-                        put("text", userText.ifBlank { "Describe what you see in this image." })
-                    }
-                )
-                put(
-                    JSONObject().apply {
+                        put("text", userText.ifBlank { "Describe lo que ves en esta imagen." })
+                    })
+                    put(JSONObject().apply {
                         put("type", "image")
                         put("data", b64)
                         put("mime_type", "image/jpeg")
-                    }
-                )
-            }
-            root.put("input", inputArr)
+                    })
+                }
+            )
         } else {
             root.put("input", userText)
         }
@@ -250,16 +308,14 @@ class GeminiInteractionsClient {
 
     private fun parseApiError(code: Int, rawBody: String): String {
         val parsed = runCatching {
-            val json = JSONObject(rawBody)
-            json.optJSONObject("error")?.optString("message")
-                ?.takeIf { it.isNotBlank() }
+            JSONObject(rawBody).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
         }.getOrNull()
 
         return when {
             parsed != null -> "Gemini ($code): $parsed"
-            code == 401 || code == 403 -> "Invalid Gemini API key ($code). Check Settings -> Gemini."
-            code == 429 -> "Gemini rate limit reached ($code). Try again or switch to Offline AI."
-            else -> "Gemini HTTP error $code"
+            code == 401 || code == 403 -> "Gemini API key inválida ($code). Revisa Ajustes → Gemini Cloud."
+            code == 429 -> "Límite de Gemini alcanzado ($code). Intenta de nuevo o usa modo Offline."
+            else -> "Error HTTP de Gemini ($code)"
         }
     }
 

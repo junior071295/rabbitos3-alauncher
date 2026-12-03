@@ -1,5 +1,6 @@
 package com.rabbitos3.launcher.ui.assistant
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -11,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,16 +30,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,24 +58,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rabbitos3.launcher.ai.AssistantUiState
+import com.rabbitos3.launcher.ai.LearningActivityState
 import com.rabbitos3.launcher.ai.LocalEngineStatus
 import com.rabbitos3.launcher.ai.VoiceState
 import com.rabbitos3.launcher.data.ChatMessage
 import com.rabbitos3.launcher.data.LauncherConfig
 import com.rabbitos3.launcher.ui.components.CompanionMood
 import com.rabbitos3.launcher.ui.components.JustinCompanionOrb
-import com.rabbitos3.launcher.ui.components.safeBottomAndCutoutPadding
+import com.rabbitos3.launcher.ui.components.safeImeAndBottomCutoutPadding
 import java.io.File
 
 @Composable
 fun AssistantWorkspace(
     uiState: AssistantUiState,
+    learningState: LearningActivityState,
     voiceState: VoiceState,
     localStatus: LocalEngineStatus,
     config: LauncherConfig,
@@ -90,6 +99,10 @@ fun AssistantWorkspace(
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isKeyboardOpen = imeBottomPx > 0
+
     val mood = when {
         voiceState.isListening -> CompanionMood.LISTENING
         uiState.isThinking || localStatus.isLoading -> CompanionMood.THINKING
@@ -97,29 +110,39 @@ fun AssistantWorkspace(
         else -> CompanionMood.IDLE
     }
 
+    val openTasksCount = remember(uiState.thoughts) { uiState.thoughts.count { !it.done } }
+
     val statusSubtitle = when {
         voiceState.isListening -> "Escuchando... toca o suelta para enviar"
         localStatus.isLoading -> "Cargando modelo local (${localStatus.loadedModelName ?: "LiteRT"})..."
         uiState.isThinking -> if (uiState.streamingEngine == "local") {
             "Pensando en local · sin internet"
         } else {
-            "Pensando con ${config.geminiModel}..."
+            "Pensando e investigando con ${config.geminiModel}..."
         }
         voiceState.isSpeaking -> "Hablando · toca detener para silenciar"
+        learningState.isActive && !learningState.statusText.isNullOrBlank() -> learningState.statusText
         isLocalOfflineMode -> {
             val localName = File(config.localModelPath).name.takeIf { config.localModelPath.isNotBlank() }
                 ?: "sin modelo local"
-            "Modo offline · $localName · ${uiState.knowledge.size} notas"
+            "Offline · $localName · ${uiState.knowledge.size} fichas"
         }
+        !learningState.lastSummary.isNullOrBlank() ->
+            "Aprendió ${learningState.lastSummary} · $openTasksCount ideas/metas"
         config.geminiApiKey.isNotBlank() ->
-            "${config.geminiModel} · ${uiState.memories.size} memorias · ${uiState.knowledge.size} offline"
+            "${config.geminiModel} · ${uiState.memories.size} mem · ${uiState.knowledge.size} offline"
         else -> "Configura tu Gemini API key o descarga un modelo offline"
     }
 
-    LaunchedEffect(uiState.messages.size, uiState.streamingReply.length) {
+    // Automatically push chat list upward in lockstep whenever the keyboard opens/resizes or new content streams!
+    LaunchedEffect(imeBottomPx, uiState.messages.size, uiState.streamingReply.length, uiState.isThinking) {
         val total = uiState.messages.size + if (uiState.isThinking) 1 else 0
         if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+            if (isKeyboardOpen) {
+                listState.scrollToItem(total - 1, scrollOffset = 10_000)
+            } else {
+                listState.animateScrollToItem(total - 1)
+            }
         }
     }
 
@@ -128,24 +151,31 @@ fun AssistantWorkspace(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // Expressive Justin Companion Header
+        // Expressive Justin Companion Header (compacts slightly when keyboard opens for extra chat visibility)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(28.dp),
+                .padding(horizontal = 16.dp, vertical = if (isKeyboardOpen) 3.dp else 6.dp),
+            shape = RoundedCornerShape(if (isKeyboardOpen) 22.dp else 28.dp),
             color = cs.surfaceContainerLow,
             tonalElevation = 1.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.padding(
+                    horizontal = 14.dp,
+                    vertical = if (isKeyboardOpen) 6.dp else 10.dp
+                ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 JustinCompanionOrb(
                     mood = mood,
                     isLocalOffline = isLocalOfflineMode,
                     rmsLevel = voiceState.rmsLevel,
-                    size = if (uiState.messages.isEmpty()) 70.dp else 52.dp,
+                    size = when {
+                        isKeyboardOpen -> 38.dp
+                        uiState.messages.isEmpty() -> 70.dp
+                        else -> 52.dp
+                    },
                     modifier = Modifier.clickable {
                         if (uiState.isThinking || voiceState.isSpeaking) {
                             onStopAll()
@@ -154,20 +184,34 @@ fun AssistantWorkspace(
                         }
                     }
                 )
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isLocalOfflineMode) "Justin · Offline" else "Justin",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = cs.onSurface
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (isLocalOfflineMode) "Justin · Offline" else "Justin",
+                            style = if (isKeyboardOpen) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                            color = cs.onSurface
+                        )
+                        if (learningState.isActive) {
+                            Spacer(Modifier.width(8.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = cs.tertiary
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = statusSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         fontSize = 12.sp,
-                        color = if (isLocalOfflineMode) cs.tertiary else cs.onSurfaceVariant,
-                        maxLines = 2,
+                        color = when {
+                            learningState.isActive -> cs.tertiary
+                            isLocalOfflineMode -> cs.tertiary
+                            else -> cs.onSurfaceVariant
+                        },
+                        maxLines = if (isKeyboardOpen) 1 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -182,7 +226,7 @@ fun AssistantWorkspace(
                             contentDescription = "Detener",
                             tint = cs.onErrorContainer,
                             modifier = Modifier
-                                .padding(10.dp)
+                                .padding(9.dp)
                                 .size(18.dp)
                         )
                     }
@@ -235,8 +279,10 @@ fun AssistantWorkspace(
                     hasGeminiKey = config.geminiApiKey.isNotBlank(),
                     hasLocalModel = config.localModelPath.isNotBlank() && File(config.localModelPath).exists(),
                     hasGeminiContext = uiState.geminiContext.isNotBlank(),
+                    dailyAdvice = uiState.dailyAdvice,
                     memoryCount = uiState.memories.size,
                     knowledgeCount = uiState.knowledge.size,
+                    thoughtsCount = openTasksCount,
                     isOnline = isOnline,
                     onOpenSettings = onOpenSettings,
                     onOpenMemoryVault = onOpenMemoryVault,
@@ -246,7 +292,7 @@ fun AssistantWorkspace(
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(uiState.messages, key = { it.id }) { msg ->
@@ -265,7 +311,7 @@ fun AssistantWorkspace(
         }
 
         // Live Partial Speech Preview
-        if (voiceState.isListening && voiceState.partialTranscript.isNotBlank()) {
+        AnimatedVisibility(visible = voiceState.isListening && voiceState.partialTranscript.isNotBlank()) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,13 +380,13 @@ fun AssistantWorkspace(
             }
         }
 
-        // Floating Material 3 Expressive Input & PTT Pill Dock
+        // Floating Material 3 Expressive Input & PTT Pill Dock (smoothly rises ABOVE keyboard!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(cs.background)
-                .safeBottomAndCutoutPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .safeImeAndBottomCutoutPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -355,7 +401,6 @@ fun AssistantWorkspace(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Vision Camera button
                     Surface(
                         modifier = Modifier.size(44.dp),
                         shape = CircleShape,
@@ -372,7 +417,6 @@ fun AssistantWorkspace(
                         }
                     }
 
-                    // Text Field
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -407,7 +451,6 @@ fun AssistantWorkspace(
                         )
                     }
 
-                    // Expressive Primary Action Button (PTT / Send / Stop)
                     val hasTextOrPhoto = inputText.isNotBlank() || pendingImageFile != null
                     val targetActionBg = when {
                         uiState.isThinking || voiceState.isSpeaking -> cs.error
@@ -544,7 +587,6 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                     color = textColor
                 )
 
-                // Saved Personal Memory chips
                 if (message.savedMemories.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     message.savedMemories.forEach { fact ->
@@ -567,7 +609,7 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Memoria guardada: $fact",
+                                    text = "Guardado: $fact",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = cs.onPrimaryContainer,
                                     maxLines = 2,
@@ -578,7 +620,6 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                     }
                 }
 
-                // Auto-Distilled General Knowledge chips (for Offline AI!)
                 if (message.learnedKnowledge.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     message.learnedKnowledge.forEach { item ->
@@ -601,7 +642,7 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Aprendido para offline: $item",
+                                    text = "Offline: $item",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = cs.onTertiaryContainer,
                                     maxLines = 2,
@@ -647,8 +688,10 @@ private fun JustinEmptyOnboarding(
     hasGeminiKey: Boolean,
     hasLocalModel: Boolean,
     hasGeminiContext: Boolean,
+    dailyAdvice: String,
     memoryCount: Int,
     knowledgeCount: Int,
+    thoughtsCount: Int,
     isOnline: Boolean,
     onOpenSettings: () -> Unit,
     onOpenMemoryVault: () -> Unit,
@@ -658,7 +701,7 @@ private fun JustinEmptyOnboarding(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Text(
@@ -668,11 +711,49 @@ private fun JustinEmptyOnboarding(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Tu asistente personal con Gemini online, IA local offline y memoria que aprende contigo.",
+            text = "Aprendo de ti en cada plática, organizo tus ideas e investigo en la web para ayudarte incluso sin internet.",
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant
         )
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(14.dp))
+
+        if (dailyAdvice.isNotBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = cs.primaryContainer.copy(alpha = 0.7f),
+                onClick = onOpenMemoryVault
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lightbulb,
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Consejo de Justin",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onPrimaryContainer
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = dailyAdvice,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = cs.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+        }
 
         if (!hasGeminiKey || !hasLocalModel || !hasGeminiContext) {
             Surface(
@@ -694,7 +775,7 @@ private fun JustinEmptyOnboarding(
                         OnboardingTile(
                             icon = Icons.Rounded.Settings,
                             title = "Conectar Gemini API key",
-                            subtitle = "Activa Gemini 4, Search, Vision y auto-aprendizaje",
+                            subtitle = "Activa investigación web, reflexión automática y Vision",
                             onClick = onOpenSettings
                         )
                     }
@@ -716,19 +797,19 @@ private fun JustinEmptyOnboarding(
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
         }
 
         val starters = listOf(
-            "Recuerda que mi dispositivo principal es este Pixel 4a",
-            "¿Qué sabes de mí en tu memoria local?",
-            "Cuéntame algo útil de hoy y guárdalo para offline"
+            "Ayúdame a organizar mis metas y pendientes de esta semana",
+            "Dame un consejo práctico según lo que ya sabes de mí",
+            "Investiga lo más importante hoy sobre IA y guárdalo offline"
         )
         Text(
-            text = if (memoryCount + knowledgeCount > 0) {
-                "Prueba preguntar ($memoryCount memorias · $knowledgeCount notas offline)"
+            text = if (memoryCount + knowledgeCount + thoughtsCount > 0) {
+                "$thoughtsCount ideas · $memoryCount memorias · $knowledgeCount notas offline"
             } else {
-                "Prueba preguntar"
+                "Prueba hablar con Justin"
             },
             style = MaterialTheme.typography.labelMedium,
             color = cs.onSurfaceVariant,
@@ -743,12 +824,23 @@ private fun JustinEmptyOnboarding(
                 color = cs.surfaceContainerLow,
                 onClick = { onQuickPrompt(prompt) }
             ) {
-                Text(
-                    text = prompt,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurface,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = prompt,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurface
+                    )
+                }
             }
         }
     }

@@ -6,6 +6,7 @@ import com.rabbitos3.launcher.data.KnowledgeItem
 import com.rabbitos3.launcher.data.LauncherPrefs
 import com.rabbitos3.launcher.data.LocalMemoryDb
 import com.rabbitos3.launcher.data.MemoryItem
+import com.rabbitos3.launcher.data.ThoughtItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,11 @@ data class AssistantUiState(
     val messages: List<ChatMessage> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
     val knowledge: List<KnowledgeItem> = emptyList(),
+    val thoughts: List<ThoughtItem> = emptyList(),
+    val anticipatedTopics: List<String> = emptyList(),
     val geminiContext: String = "",
+    val livingPortrait: String = "",
+    val dailyAdvice: String = "",
     val isThinking: Boolean = false,
     val isDistillingKnowledge: Boolean = false,
     val streamingReply: String = "",
@@ -40,6 +45,8 @@ class AssistantCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    val learningEngine = BackgroundLearningEngine(memoryDb, prefs, geminiClient)
+
     private val _state = MutableStateFlow(AssistantUiState())
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
@@ -51,16 +58,24 @@ class AssistantCoordinator(
 
     fun refreshFromDb() {
         scope.launch(Dispatchers.IO) {
-            val msgs = memoryDb.getRecentMessages(limit = 100)
+            val msgs = memoryDb.getRecentMessages(limit = 120)
             val mems = memoryDb.getAllMemories()
             val knows = memoryDb.getAllKnowledge()
+            val thoughts = memoryDb.getAllThoughts()
+            val topics = memoryDb.getAnticipatedTopics()
             val ctx = memoryDb.getGeminiContextProfile()
+            val portrait = memoryDb.getLivingPortrait()
+            val advice = memoryDb.getDailyAdvice()
             _state.update {
                 it.copy(
                     messages = msgs,
                     memories = mems,
                     knowledge = knows,
-                    geminiContext = ctx
+                    thoughts = thoughts,
+                    anticipatedTopics = topics,
+                    geminiContext = ctx,
+                    livingPortrait = portrait,
+                    dailyAdvice = advice
                 )
             }
         }
@@ -69,8 +84,7 @@ class AssistantCoordinator(
     fun updateGeminiContext(text: String) {
         scope.launch(Dispatchers.IO) {
             memoryDb.setGeminiContextProfile(text)
-            val updated = memoryDb.getGeminiContextProfile()
-            _state.update { it.copy(geminiContext = updated) }
+            refreshFromDb()
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = true) }
             localEngine.resetConversation(
                 memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
@@ -81,8 +95,7 @@ class AssistantCoordinator(
     fun addManualMemory(fact: String, category: String = "general") {
         scope.launch(Dispatchers.IO) {
             if (memoryDb.addMemory(fact, category, "manual") > 0L) {
-                val mems = memoryDb.getAllMemories()
-                _state.update { it.copy(memories = mems) }
+                refreshFromDb()
                 localEngine.resetConversation(
                     memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
                 )
@@ -93,94 +106,86 @@ class AssistantCoordinator(
     fun deleteMemory(id: Long) {
         scope.launch(Dispatchers.IO) {
             memoryDb.deleteMemory(id)
-            _state.update { it.copy(memories = memoryDb.getAllMemories()) }
+            refreshFromDb()
         }
     }
 
-    fun addManualKnowledge(topic: String, summary: String) {
+    fun addManualThought(type: String, content: String) {
         scope.launch(Dispatchers.IO) {
-            if (memoryDb.addKnowledge(topic, summary, "manual") > 0L) {
-                _state.update { it.copy(knowledge = memoryDb.getAllKnowledge()) }
+            if (memoryDb.addThought(type, content, "manual") > 0L) {
+                refreshFromDb()
             }
+        }
+    }
+
+    fun toggleThoughtDone(id: Long, done: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            memoryDb.toggleThoughtDone(id, done)
+            refreshFromDb()
+        }
+    }
+
+    fun deleteThought(id: Long) {
+        scope.launch(Dispatchers.IO) {
+            memoryDb.deleteThought(id)
+            refreshFromDb()
         }
     }
 
     fun deleteKnowledge(id: Long) {
         scope.launch(Dispatchers.IO) {
             memoryDb.deleteKnowledge(id)
-            _state.update { it.copy(knowledge = memoryDb.getAllKnowledge()) }
+            refreshFromDb()
         }
     }
 
-    /**
-     * Online-to-Offline Knowledge Distillation:
-     * While connected to Wi-Fi, asks Gemini (with Google Search grounding) to compile compact,
-     * up-to-date general knowledge cards on chosen topics and saves them into Justin's local
-     * SQLite knowledge base so LiteRT-LM Offline can use them without internet!
-     */
     fun studyTopicsForOffline(topics: String, hasInternet: Boolean, onDone: (Int, String?) -> Unit) {
-        val cfg = prefs.config.value
         if (!hasInternet) {
-            onDone(0, "Conéctate a Wi-Fi para que Justin aprenda conocimiento nuevo.")
+            onDone(0, "Conéctate a Wi-Fi para investigar en la web.")
             return
         }
-        if (cfg.geminiApiKey.isBlank()) {
-            onDone(0, "Configura tu Gemini API key en Ajustes primero.")
-            return
+        val cleaned = topics.trim()
+        if (cleaned.isNotBlank()) {
+            prefs.update { it.copy(studyTopics = cleaned) }
         }
-        if (_state.value.isDistillingKnowledge) return
+        scope.launch {
+            _state.update { it.copy(isDistillingKnowledge = true) }
+            val res = learningEngine.runProactiveWebResearch(cleaned.ifBlank { null }) {
+                refreshFromDb()
+            }
+            _state.update { it.copy(isDistillingKnowledge = false) }
+            res.fold(
+                onSuccess = { count -> onDone(count, null) },
+                onFailure = { err -> onDone(0, err.message) }
+            )
+        }
+    }
 
-        val topicList = topics.trim().ifBlank { cfg.studyTopics }
-        prefs.update { it.copy(studyTopics = topicList) }
+    fun runSilentIdleResearchIfDue(hasInternet: Boolean) {
+        val cfg = prefs.config.value
+        if (!hasInternet || !cfg.autoLearnOfflineKnowledge || cfg.geminiApiKey.isBlank()) return
+        val lastRun = learningEngine.activity.value.lastRunAtMs
+        val elapsedMs = System.currentTimeMillis() - lastRun
+        if (elapsedMs < IDLE_RESEARCH_INTERVAL_MS && lastRun > 0L) return
 
         scope.launch {
-            _state.update { it.copy(isDistillingKnowledge = true, errorBanner = null) }
-            val prompt = buildString {
-                appendLine("Generate 8 concise, high-density, up-to-date general knowledge facts/summaries in Spanish covering these topics:")
-                appendLine(topicList)
-                appendLine()
-                appendLine("Output ONLY lines in this exact format (no extra commentary):")
-                appendLine("[KNOWLEDGE: short topic | concise factual summary under 180 characters]")
+            learningEngine.runProactiveWebResearch(explicitTopics = null) {
+                refreshFromDb()
             }
+        }
+    }
 
-            val raw = StringBuilder()
-            var apiError: String? = null
-
-            geminiClient.streamInteraction(
-                apiKey = cfg.geminiApiKey,
-                model = cfg.geminiModel,
-                userText = prompt,
-                systemInstruction = "You distill compact, accurate, up-to-date general knowledge cards for an offline on-device assistant.",
-                previousInteractionId = null,
-                imageFile = null,
-                enableGoogleSearch = cfg.enableGoogleSearch
-            ).collect { event ->
-                when (event) {
-                    is GeminiStreamEvent.TextDelta -> raw.append(event.text)
-                    is GeminiStreamEvent.Error -> apiError = event.message
-                    else -> Unit
-                }
-            }
-
-            if (apiError != null) {
-                _state.update { it.copy(isDistillingKnowledge = false) }
-                onDone(0, apiError)
-                return@launch
-            }
-
-            val items = extractKnowledgeTags(raw.toString())
-            var savedCount = 0
-            withContext(Dispatchers.IO) {
-                items.forEach { (topic, summary) ->
-                    if (memoryDb.addKnowledge(topic, summary, source = "wifi_study") > 0L) {
-                        savedCount++
-                    }
-                }
-            }
-
-            refreshFromDb()
-            _state.update { it.copy(isDistillingKnowledge = false) }
-            onDone(savedCount, null)
+    fun refreshPersonalAdvice(hasInternet: Boolean, onDone: (String?) -> Unit) {
+        if (!hasInternet) {
+            onDone("Conéctate a Wi-Fi para actualizar consejos con Gemini.")
+            return
+        }
+        scope.launch {
+            val res = learningEngine.refreshPersonalAdvice { refreshFromDb() }
+            res.fold(
+                onSuccess = { onDone(null) },
+                onFailure = { err -> onDone(err.message) }
+            )
         }
     }
 
@@ -189,13 +194,7 @@ class AssistantCoordinator(
     fun importMemoryOrGeminiInfo(raw: String, onDone: (Int) -> Unit) {
         scope.launch(Dispatchers.IO) {
             val count = memoryDb.importBackupOrText(raw)
-            _state.update {
-                it.copy(
-                    memories = memoryDb.getAllMemories(),
-                    knowledge = memoryDb.getAllKnowledge(),
-                    geminiContext = memoryDb.getGeminiContextProfile()
-                )
-            }
+            refreshFromDb()
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = true) }
             withContext(Dispatchers.Main) { onDone(count) }
         }
@@ -240,11 +239,18 @@ class AssistantCoordinator(
             val config = prefs.config.value
             val explicitSaved = mutableListOf<String>()
 
-            val explicitFact = extractExplicitMemoryCommand(text)
-            if (explicitFact != null) {
+            // Explicit offline-safe memory & thought capture
+            extractExplicitMemoryCommand(text)?.let { fact ->
                 withContext(Dispatchers.IO) {
-                    if (memoryDb.addMemory(explicitFact, category = "general", source = "local") > 0L) {
-                        explicitSaved.add(explicitFact)
+                    if (memoryDb.addMemory(fact, category = "general", source = "local") > 0L) {
+                        explicitSaved.add(fact)
+                    }
+                }
+            }
+            extractExplicitThoughtCommand(text)?.let { (type, content) ->
+                withContext(Dispatchers.IO) {
+                    if (memoryDb.addThought(type, content, source = "local") > 0L) {
+                        explicitSaved.add("${type}: $content")
                     }
                 }
             }
@@ -264,11 +270,7 @@ class AssistantCoordinator(
             val useCloud: Boolean = when (config.routingMode) {
                 AiRoutingMode.CLOUD_ONLY -> true
                 AiRoutingMode.LOCAL_ONLY -> false
-                AiRoutingMode.AUTO -> when {
-                    hasInternet && hasApiKey -> true
-                    hasLocalModel -> false
-                    else -> false
-                }
+                AiRoutingMode.AUTO -> hasInternet && hasApiKey
             }
 
             if (useCloud) {
@@ -320,8 +322,7 @@ class AssistantCoordinator(
             memoryDb.buildUnifiedSystemPrompt(
                 userQuery = text,
                 isLocalOffline = false,
-                includeRecentTranscript = needsTranscriptSync,
-                enableAutoLearnKnowledge = config.autoLearnOfflineKnowledge
+                includeRecentTranscript = needsTranscriptSync
             )
         }
 
@@ -356,7 +357,7 @@ class AssistantCoordinator(
                     is GeminiStreamEvent.InteractionCreated -> capturedId = event.interactionId
                     is GeminiStreamEvent.TextDelta -> {
                         rawBuilder.append(event.text)
-                        _state.update { it.copy(streamingReply = stripAllMetaTags(rawBuilder.toString())) }
+                        _state.update { it.copy(streamingReply = rawBuilder.toString()) }
                     }
                     is GeminiStreamEvent.Completed -> {
                         if (!event.interactionId.isNullOrBlank()) capturedId = event.interactionId
@@ -384,30 +385,7 @@ class AssistantCoordinator(
                 return
             }
 
-            val rawReply = rawBuilder.toString().trim()
-            val extractedMemories = extractMemoryTags(rawReply)
-            val extractedKnowledge = if (config.autoLearnOfflineKnowledge) {
-                extractKnowledgeTags(rawReply)
-            } else {
-                emptyList()
-            }
-
-            val allSavedMemories = (explicitSavedMemories + extractedMemories).distinct()
-            val savedKnowledgeLabels = mutableListOf<String>()
-
-            withContext(Dispatchers.IO) {
-                extractedMemories.forEach { fact ->
-                    memoryDb.addMemory(fact, category = "general", source = "gemini")
-                }
-                extractedKnowledge.forEach { (topic, summary) ->
-                    if (memoryDb.addKnowledge(topic, summary, source = "gemini_auto") > 0L) {
-                        savedKnowledgeLabels.add("$topic: $summary")
-                    }
-                }
-            }
-
-            val cleanReply = stripAllMetaTags(rawReply).ifBlank { "(sin respuesta)" }
-
+            val reply = rawBuilder.toString().trim().ifBlank { "(sin respuesta)" }
             prefs.update {
                 it.copy(
                     lastGeminiInteractionId = capturedId ?: it.lastGeminiInteractionId,
@@ -415,12 +393,23 @@ class AssistantCoordinator(
                 )
             }
 
-            saveAssistantReply(
-                reply = cleanReply,
+            val assistantMsgId = saveAssistantReply(
+                reply = reply,
                 engine = "gemini",
-                savedMemories = allSavedMemories,
-                learnedKnowledge = savedKnowledgeLabels
+                savedMemories = explicitSavedMemories
             )
+
+            // Launch Justin's autonomous post-turn reflection + thought organization + anticipatory Google Search!
+            if (config.autoLearnOfflineKnowledge) {
+                scope.launch {
+                    learningEngine.reflectAndAnticipate(
+                        userText = text,
+                        assistantReply = reply,
+                        assistantMessageId = assistantMsgId,
+                        onDbUpdated = { refreshFromDb() }
+                    )
+                }
+            }
             return
         }
     }
@@ -493,7 +482,7 @@ class AssistantCoordinator(
         engine: String,
         savedMemories: List<String> = emptyList(),
         learnedKnowledge: List<String> = emptyList()
-    ) {
+    ): Long {
         val msg = ChatMessage(
             role = "assistant",
             content = reply,
@@ -501,7 +490,7 @@ class AssistantCoordinator(
             savedMemories = savedMemories,
             learnedKnowledge = learnedKnowledge
         )
-        withContext(Dispatchers.IO) { memoryDb.addMessage(msg) }
+        val insertedId = withContext(Dispatchers.IO) { memoryDb.addMessage(msg) }
         _state.update { it.copy(isThinking = false, streamingReply = "") }
         refreshFromDb()
 
@@ -509,31 +498,8 @@ class AssistantCoordinator(
         if (cfg.autoSpeakReplies && engine != "system") {
             voiceController.speak(reply, cfg.voiceLanguage)
         }
+        return insertedId
     }
-
-    private fun extractMemoryTags(raw: String): List<String> =
-        MEMORY_TAG_REGEX.findAll(raw)
-            .map { it.groupValues[1].trim() }
-            .filter { it.length >= 3 }
-            .toList()
-
-    private fun extractKnowledgeTags(raw: String): List<Pair<String, String>> =
-        KNOWLEDGE_TAG_REGEX.findAll(raw)
-            .mapNotNull { match ->
-                val body = match.groupValues[1].trim()
-                val parts = body.split("|", limit = 2)
-                if (parts.size == 2) {
-                    val topic = parts[0].trim().ifBlank { "general" }
-                    val summary = parts[1].trim()
-                    if (summary.length >= 6) topic to summary else null
-                } else if (body.length >= 6) {
-                    "general" to body
-                } else null
-            }
-            .toList()
-
-    private fun stripAllMetaTags(raw: String): String =
-        KNOWLEDGE_TAG_REGEX.replace(MEMORY_TAG_REGEX.replace(raw, ""), "").trim()
 
     private fun cleanThinkingTags(raw: String): String {
         val noClosedThink = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
@@ -543,8 +509,8 @@ class AssistantCoordinator(
 
     private fun extractExplicitMemoryCommand(text: String): String? {
         val patterns = listOf(
-            Regex("^(?:recuerda|acuérdate|acuerdate|anota|guarda(?:\\s+en\\s+memoria)?)\\s+que\\s+(.+)", RegexOption.IGNORE_CASE),
-            Regex("^(?:remember|note|save)\\s+that\\s+(.+)", RegexOption.IGNORE_CASE),
+            Regex("^(?:recuerda|acuérdate|acuerdate|guarda(?:\\s+en\\s+memoria)?)\\s+que\\s+(.+)", RegexOption.IGNORE_CASE),
+            Regex("^(?:remember|save)\\s+that\\s+(.+)", RegexOption.IGNORE_CASE),
             Regex("^/remember\\s+(.+)", RegexOption.IGNORE_CASE)
         )
         for (p in patterns) {
@@ -557,8 +523,18 @@ class AssistantCoordinator(
         return null
     }
 
+    private fun extractExplicitThoughtCommand(text: String): Pair<String, String>? {
+        val t = text.trim()
+        Regex("^(?:tengo una idea|anota esta idea|idea)\\s*[:\\-]?\\s*(.+)", RegexOption.IGNORE_CASE)
+            .find(t)?.let { return "idea" to it.groupValues[1].trim() }
+        Regex("^(?:mi meta es|objetivo|meta)\\s*[:\\-]?\\s*(.+)", RegexOption.IGNORE_CASE)
+            .find(t)?.let { return "goal" to it.groupValues[1].trim() }
+        Regex("^(?:pendiente|tengo que|necesito hacer|anota pendiente)\\s*[:\\-]?\\s*(.+)", RegexOption.IGNORE_CASE)
+            .find(t)?.let { return "task" to it.groupValues[1].trim() }
+        return null
+    }
+
     private companion object {
-        val MEMORY_TAG_REGEX = Regex("\\[MEMORY:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
-        val KNOWLEDGE_TAG_REGEX = Regex("\\[KNOWLEDGE:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        const val IDLE_RESEARCH_INTERVAL_MS = 20 * 60 * 1_000L // 20 minutes while on Wi-Fi
     }
 }
