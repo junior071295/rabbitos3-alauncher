@@ -1,5 +1,3 @@
-# Keep WebView JS interfaces if added in future
--keepattributes *Annotation*
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
-}
+# Keep LiteRT-LM JNI native bridge classes intact under R8
+-keep class com.google.ai.edge.litertlm.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**

@@ -1,42 +1,40 @@
-# rabbitOS 3 Launcher (Android)
+# r1 Personal AI Launcher (Gemini + Offline AI)
 
-Launcher minimalista para Android diseñado para convertir un **Pixel 4a con LineageOS** en un dispositivo dedicado estilo **rabbit r1**, ejecutando exclusivamente **rabbit OS3** (`https://os3.rabbit.tech`) con una interfaz de ajustes coherente en negro OLED y naranja `#FF4D00`.
+Launcher dedicado para Android que convierte un **Pixel 4a con LineageOS** en un asistente personal estilo **rabbit r1 / rabbitOS 3**, combinando:
+- **Gemini Cloud (Interactions API v1)** online (`gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-neon`, `gemini-3.5-flash-lite`) con **Google Search** y **Rabbit Vision Camera**.
+- **IA Offline 100% local en el dispositivo** mediante **Google LiteRT-LM (`0.19.1`)** (corre modelos `.litertlm` como **Qwen3 0.6B** o **Gemma 4 E2B** directamente en el Pixel 4a sin internet).
+- **Memoria local persistente + Contexto de Gemini unificados**: una sola conversación continua y una bóveda local SQLite (`LocalMemoryDb`) compartida entre Gemini online y el modelo offline.
 
 ## Qué incluye
 
-- **Launcher dedicado (`CATEGORY_HOME`)**: reemplaza la pantalla de inicio de Android, sin cajón de apps ni distracciones. El botón **Home** siempre vuelve a rabbit OS3 y el botón **Atrás** nunca cierra el launcher.
-- **WebView optimizado para `os3.rabbit.tech`**:
-  - Cookies persistentes y soporte para flujos de login Auth0 / SSO (sin token `; wv` en el User-Agent y soporte para ventanas popup OAuth).
-  - Permisos de **micrófono**, **cámara** (WebRTC y subida de fotos directa) y archivos.
-  - Pantalla **offline** con estética rabbit OLED y acceso en 1 toque al panel de Wi-Fi, con reconexión automática al recuperar red.
-- **Menú de Ajustes integrado con estética rabbit r1**:
-  - Se abre tocando el ícono de ajustes en la barra superior, **deslizando hacia abajo** desde el borde superior, **agitando el teléfono** (gesto clásico del r1) o con doble toque en Volumen Abajo (opcional).
-  - **Accesos rápidos**: Wi-Fi (abre el panel nativo flotante de Android sin salir del launcher), Bluetooth, Silencio y **Modo Docked** (pantalla siempre encendida mientras carga).
-  - **Red y dispositivos**: estado de Wi-Fi (SSID, señal, IP), todas las redes, Bluetooth y dispositivos vinculados, red móvil / modo avión.
-  - **Pantalla**: brillo en tiempo real, brillo automático, tiempo de suspensión (`30s`–`30m`), modo inmersivo (oculta barras de Android) y barra superior OS3 ocultable.
-  - **Sonido y háptica**: volumen multimedia, volumen de voz/llamada y vibración táctil.
-  - **OS3 y controles**: recargar, limpiar caché, cerrar/reiniciar sesión, modo Desktop UA y URL personalizable.
-  - **Telemetría del Pixel 4a**: RAM libre/total en vivo, batería y temperatura, almacenamiento libre, permisos y salida de emergencia a Ajustes de LineageOS / selector de launcher.
-- **Scripts de optimización y debloat para Pixel 4a + LineageOS (`scripts/`)**:
-  - Desactiva apps innecesarias de forma **100% reversible** (`pm disable-user --user 0`) sin tocar `WebView`, `SystemUI`, `Settings` ni teclado.
-  - Activa el modo oscuro del sistema (`cmd uimode night yes`) para que los paneles nativos de Wi-Fi y Bluetooth combinen con el negro OLED.
-  - Otorga permisos automáticamente, excluye el launcher de Doze y libera RAM activando `cached_apps_freezer`.
+- **Launcher dedicado (`CATEGORY_HOME`) en negro OLED `#000000` + naranja `#FF4D00`**:
+  - **Rabbit Companion Orb** animado que reacciona en vivo a `idle`, `listening` (nivel del micrófono), `thinking`, `speaking` y modo `local offline`.
+  - **Botón físico Push-to-Talk (PTT)**: usa **Volumen Abajo** del Pixel 4a como botón físico del r1 para hablarle, más micrófono en pantalla, cámara Vision y teclado.
+  - **Respuestas habladas (TTS)** que funcionan también 100% offline.
+- **Acceso a tu contexto de Gemini + Memoria local (`memory & context`)**:
+  - Pega o importa tu **Gemini Saved Info** (`gemini.google.com/saved-info`), instrucciones de Gems o perfil personal; se guarda en SQLite local y se inyecta tanto en **Gemini Cloud** como en el **modelo offline**.
+  - **Guardado automático de memoria**: di *"recuerda que..."* / *"remember that..."* (funciona incluso sin internet) o deja que Gemini extraiga hechos duraderos automáticamente con `[MEMORY: ...]`.
+  - **Continuidad Online ↔ Offline**: cuando conversas offline, los turnos quedan guardados en local y se sincronizan automáticamente al contexto de Gemini la próxima vez que te conectes a Wi-Fi.
+  - **Respaldo / Importación JSON** en 1 toque.
+- **IA Offline en 1 toque (LiteRT-LM)**:
+  - Descarga **Qwen3 0.6B (~600 MB, sin token, súper rápido en Pixel 4a)** o **Gemma 4 E2B (~2.6 GB)** directo desde **Settings → Offline Local AI**, o importa cualquier `.litertlm` por USB/ADB.
+  - Control de RAM: botón **Preload / Unload RAM** y soporte CPU + GPU (OpenCL con fallback automático a CPU).
+- **Menú de Ajustes coherente estilo rabbit r1**:
+  - Se abre tocando el ícono superior, **deslizando hacia abajo** desde el borde superior o **agitando el Pixel 4a**.
+  - Wi-Fi (panel nativo flotante), Bluetooth, brillo en vivo, auto-suspensión, **Docked mode**, volúmenes, háptica, telemetría del Pixel 4a (RAM libre, batería/°C, almacenamiento) y salida de emergencia a Ajustes de LineageOS.
 
 ## Descargar o compilar el APK
 
-- **Desde GitHub Actions (más fácil)**: cada push a `main` genera automáticamente el APK optimizado (R8, ~3 MB) en la pestaña **Actions -> Build rabbitOS 3 Launcher APK -> Artifacts -> `rabbitOS3-launcher-apk`**.
+- **Desde GitHub Actions (más fácil)**: cada push a `main` compila automáticamente el APK optimizado en **Actions → Build rabbitOS 3 Launcher APK → Artifacts → `rabbitOS3-launcher-apk`**.
 - **Localmente**:
 ```bash
 ./gradlew assembleRelease
 ```
+El APK optimizado quedará en `app/build/outputs/apk/release/app-release.apk`.
 
-El APK optimizado quedará en:
-`app/build/outputs/apk/release/app-release.apk`
+## Instalar y limpiar LineageOS en Pixel 4a (`sunfish`)
 
-## Instalar y optimizar el Pixel 4a con LineageOS
-
-1. Activa **Depuración USB** en tu Pixel 4a y conéctalo a tu PC.
-2. Ejecuta el script de instalación y debloat:
+Conecta tu Pixel 4a con **Depuración USB** activada:
 
 **Linux / macOS:**
 ```bash
@@ -49,17 +47,13 @@ chmod +x scripts/*.sh
 .\scripts\debloat-pixel4a-lineageos.ps1 -ApkPath .\app\build\outputs\apk\release\app-release.apk
 ```
 
-### Banderas opcionales del script
+### Banderas opcionales
+- `--no-phone` / `-NoPhone`: desactiva Teléfono y Mensajes para usarlo como r1 puro por Wi-Fi.
+- `--disable-gapps` / `-DisableGapps`: desactiva apps pesadas de Google (mantiene servicios de voz/TTS y WebView intactos).
+- `--disable-stock-launcher` / `-DisableStockLauncher`: desactiva Trebuchet tras configurar el launcher como Home predeterminado.
+- `--push-model <archivo.litertlm>` (Linux/macOS): copia un modelo `.litertlm` directo a la carpeta privada de la app por ADB.
 
-- `--no-phone` / `-NoPhone`: desactiva también Teléfono y Mensajes si usarás el Pixel 4a solo por Wi-Fi como un r1 puro.
-- `--disable-gapps` / `-DisableGapps`: desactiva apps pesadas de Google/MindTheGapps (YouTube, Maps, Gmail, Fotos, etc.) manteniendo intacto Android/Google WebView.
-- `--disable-stock-launcher` / `-DisableStockLauncher`: desactiva Trebuchet (el launcher de LineageOS) una vez configurado `rabbit OS3` como Home predeterminado.
-- `--dry-run` / `-DryRun`: muestra los comandos sin modificar el dispositivo.
-
-### Restaurar todo (reversible)
-
-Si algún día quieres volver a usar tu Pixel 4a como teléfono normal:
-
+### Restaurar LineageOS (100% reversible)
 ```bash
 ./scripts/restore-lineageos.sh
 ```

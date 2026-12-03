@@ -6,63 +6,117 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class AiRoutingMode(val label: String) {
+    AUTO("auto"),
+    CLOUD_ONLY("gemini"),
+    LOCAL_ONLY("offline")
+}
+
 data class LauncherConfig(
-    val os3Url: String = DEFAULT_OS3_URL,
+    val geminiApiKey: String = "",
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val enableGoogleSearch: Boolean = true,
+    val routingMode: AiRoutingMode = AiRoutingMode.AUTO,
+    val localModelPath: String = "",
+    val localUseGpu: Boolean = false,
+    val hfToken: String = "",
+    val autoSpeakReplies: Boolean = true,
+    val voiceLanguage: String = "auto",
+    val volumeDownPtt: Boolean = true,
     val showStatusBar: Boolean = true,
     val immersiveMode: Boolean = true,
     val dockedKeepAwake: Boolean = true,
     val shakeForSettings: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val desktopUserAgent: Boolean = false,
-    val volumeDownQuickSettings: Boolean = false
+    val lastGeminiInteractionId: String? = null,
+    val pendingOfflineSync: Boolean = false
 ) {
     companion object {
-        const val DEFAULT_OS3_URL = "https://os3.rabbit.tech"
+        const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+        val AVAILABLE_GEMINI_MODELS = listOf(
+            "gemini-4-hydrogen" to "Fast & balanced (recommended)",
+            "gemini-4-argon" to "Deep frontier reasoning",
+            "gemini-4-neon" to "Frontier speed",
+            "gemini-3.5-flash-lite" to "Ultra-fast & low cost"
+        )
     }
 }
 
 class LauncherPrefs(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("rabbit_os3_launcher_prefs", Context.MODE_PRIVATE)
+        context.getSharedPreferences("rabbit_os3_assistant_prefs", Context.MODE_PRIVATE)
 
     private val _config = MutableStateFlow(load())
     val config: StateFlow<LauncherConfig> = _config.asStateFlow()
 
-    private fun load(): LauncherConfig = LauncherConfig(
-        os3Url = prefs.getString(KEY_OS3_URL, LauncherConfig.DEFAULT_OS3_URL)
-            ?.takeIf { it.isNotBlank() } ?: LauncherConfig.DEFAULT_OS3_URL,
-        showStatusBar = prefs.getBoolean(KEY_SHOW_STATUS_BAR, true),
-        immersiveMode = prefs.getBoolean(KEY_IMMERSIVE_MODE, true),
-        dockedKeepAwake = prefs.getBoolean(KEY_DOCKED_KEEP_AWAKE, true),
-        shakeForSettings = prefs.getBoolean(KEY_SHAKE_SETTINGS, true),
-        hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
-        desktopUserAgent = prefs.getBoolean(KEY_DESKTOP_UA, false),
-        volumeDownQuickSettings = prefs.getBoolean(KEY_VOL_DOWN_SETTINGS, false)
-    )
+    private fun load(): LauncherConfig {
+        val rawMode = prefs.getString(KEY_ROUTING_MODE, AiRoutingMode.AUTO.name)
+        val mode = runCatching { AiRoutingMode.valueOf(rawMode ?: "") }
+            .getOrDefault(AiRoutingMode.AUTO)
+
+        return LauncherConfig(
+            geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "") ?: "",
+            geminiModel = prefs.getString(KEY_GEMINI_MODEL, LauncherConfig.DEFAULT_GEMINI_MODEL)
+                ?.takeIf { it.isNotBlank() } ?: LauncherConfig.DEFAULT_GEMINI_MODEL,
+            enableGoogleSearch = prefs.getBoolean(KEY_GOOGLE_SEARCH, true),
+            routingMode = mode,
+            localModelPath = prefs.getString(KEY_LOCAL_MODEL_PATH, "") ?: "",
+            localUseGpu = prefs.getBoolean(KEY_LOCAL_USE_GPU, false),
+            hfToken = prefs.getString(KEY_HF_TOKEN, "") ?: "",
+            autoSpeakReplies = prefs.getBoolean(KEY_AUTO_SPEAK, true),
+            voiceLanguage = prefs.getString(KEY_VOICE_LANG, "auto") ?: "auto",
+            volumeDownPtt = prefs.getBoolean(KEY_VOL_DOWN_PTT, true),
+            showStatusBar = prefs.getBoolean(KEY_SHOW_STATUS_BAR, true),
+            immersiveMode = prefs.getBoolean(KEY_IMMERSIVE_MODE, true),
+            dockedKeepAwake = prefs.getBoolean(KEY_DOCKED_KEEP_AWAKE, true),
+            shakeForSettings = prefs.getBoolean(KEY_SHAKE_SETTINGS, true),
+            hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
+            lastGeminiInteractionId = prefs.getString(KEY_LAST_INTERACTION_ID, null),
+            pendingOfflineSync = prefs.getBoolean(KEY_PENDING_OFFLINE_SYNC, false)
+        )
+    }
 
     fun update(transform: (LauncherConfig) -> LauncherConfig) {
         val next = transform(_config.value)
         _config.value = next
         prefs.edit()
-            .putString(KEY_OS3_URL, next.os3Url)
+            .putString(KEY_GEMINI_API_KEY, next.geminiApiKey)
+            .putString(KEY_GEMINI_MODEL, next.geminiModel)
+            .putBoolean(KEY_GOOGLE_SEARCH, next.enableGoogleSearch)
+            .putString(KEY_ROUTING_MODE, next.routingMode.name)
+            .putString(KEY_LOCAL_MODEL_PATH, next.localModelPath)
+            .putBoolean(KEY_LOCAL_USE_GPU, next.localUseGpu)
+            .putString(KEY_HF_TOKEN, next.hfToken)
+            .putBoolean(KEY_AUTO_SPEAK, next.autoSpeakReplies)
+            .putString(KEY_VOICE_LANG, next.voiceLanguage)
+            .putBoolean(KEY_VOL_DOWN_PTT, next.volumeDownPtt)
             .putBoolean(KEY_SHOW_STATUS_BAR, next.showStatusBar)
             .putBoolean(KEY_IMMERSIVE_MODE, next.immersiveMode)
             .putBoolean(KEY_DOCKED_KEEP_AWAKE, next.dockedKeepAwake)
             .putBoolean(KEY_SHAKE_SETTINGS, next.shakeForSettings)
             .putBoolean(KEY_HAPTICS, next.hapticsEnabled)
-            .putBoolean(KEY_DESKTOP_UA, next.desktopUserAgent)
-            .putBoolean(KEY_VOL_DOWN_SETTINGS, next.volumeDownQuickSettings)
+            .putString(KEY_LAST_INTERACTION_ID, next.lastGeminiInteractionId)
+            .putBoolean(KEY_PENDING_OFFLINE_SYNC, next.pendingOfflineSync)
             .apply()
     }
 
     private companion object {
-        const val KEY_OS3_URL = "os3_url"
+        const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        const val KEY_GEMINI_MODEL = "gemini_model"
+        const val KEY_GOOGLE_SEARCH = "enable_google_search"
+        const val KEY_ROUTING_MODE = "routing_mode"
+        const val KEY_LOCAL_MODEL_PATH = "local_model_path"
+        const val KEY_LOCAL_USE_GPU = "local_use_gpu"
+        const val KEY_HF_TOKEN = "hf_token"
+        const val KEY_AUTO_SPEAK = "auto_speak_replies"
+        const val KEY_VOICE_LANG = "voice_language"
+        const val KEY_VOL_DOWN_PTT = "volume_down_ptt"
         const val KEY_SHOW_STATUS_BAR = "show_status_bar"
         const val KEY_IMMERSIVE_MODE = "immersive_mode"
         const val KEY_DOCKED_KEEP_AWAKE = "docked_keep_awake"
         const val KEY_SHAKE_SETTINGS = "shake_for_settings"
         const val KEY_HAPTICS = "haptics_enabled"
-        const val KEY_DESKTOP_UA = "desktop_user_agent"
-        const val KEY_VOL_DOWN_SETTINGS = "volume_down_quick_settings"
+        const val KEY_LAST_INTERACTION_ID = "last_gemini_interaction_id"
+        const val KEY_PENDING_OFFLINE_SYNC = "pending_offline_sync"
     }
 }

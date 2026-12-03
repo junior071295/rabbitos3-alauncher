@@ -24,6 +24,7 @@ LAUNCHER_PKG="com.rabbitos3.launcher"
 LAUNCHER_ACTIVITY="com.rabbitos3.launcher/.MainActivity"
 
 APK_PATH=""
+MODEL_PATH=""
 NO_PHONE=false
 DISABLE_GAPPS=false
 DISABLE_STOCK_LAUNCHER=false
@@ -33,6 +34,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --apk)
       APK_PATH="${2:-}"
+      shift 2
+      ;;
+    --push-model)
+      MODEL_PATH="${2:-}"
       shift 2
       ;;
     --no-phone)
@@ -136,6 +141,16 @@ if [[ "$LAUNCHER_INSTALLED" == true ]]; then
 
   # Set as default Home launcher
   run_adb shell cmd package set-home-activity "$LAUNCHER_ACTIVITY" >/dev/null 2>&1 || true
+
+  # Optional: push offline .litertlm model directly into app files/models/
+  if [[ -n "$MODEL_PATH" && -f "$MODEL_PATH" ]]; then
+    MODEL_BASE="$(basename "$MODEL_PATH")"
+    echo "  -> pushing offline model $MODEL_BASE to Pixel 4a..."
+    run_adb push "$MODEL_PATH" "/data/local/tmp/${MODEL_BASE}"
+    run_adb shell run-as "$LAUNCHER_PKG" mkdir -p files/models
+    run_adb shell run-as "$LAUNCHER_PKG" cp "/data/local/tmp/${MODEL_BASE}" "files/models/${MODEL_BASE}"
+    run_adb shell rm -f "/data/local/tmp/${MODEL_BASE}"
+  fi
 else
   echo "[2/5] Warning: $LAUNCHER_PKG is not installed yet. Skipping launcher setup."
 fi

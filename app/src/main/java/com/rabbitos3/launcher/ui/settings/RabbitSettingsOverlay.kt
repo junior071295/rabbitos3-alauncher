@@ -24,24 +24,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dock
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
@@ -62,9 +68,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rabbitos3.launcher.BuildConfig
+import com.rabbitos3.launcher.ai.LocalEngineStatus
+import com.rabbitos3.launcher.ai.ModelDownloadManager
+import com.rabbitos3.launcher.ai.ModelDownloadState
+import com.rabbitos3.launcher.ai.OfflineModelPreset
+import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.DeviceSnapshot
 import com.rabbitos3.launcher.data.LauncherConfig
 import com.rabbitos3.launcher.data.SystemController
@@ -78,6 +90,7 @@ import com.rabbitos3.launcher.ui.components.RabbitSectionHeader
 import com.rabbitos3.launcher.ui.components.RabbitSliderRow
 import com.rabbitos3.launcher.ui.components.RabbitToggleRow
 import com.rabbitos3.launcher.ui.theme.RabbitColors
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -87,17 +100,29 @@ fun RabbitSettingsOverlay(
     activity: Activity,
     snapshot: DeviceSnapshot,
     config: LauncherConfig,
+    localStatus: LocalEngineStatus,
+    downloadState: ModelDownloadState,
+    installedModels: List<File>,
+    memoryCount: Int,
     systemController: SystemController,
     onUpdateConfig: ((LauncherConfig) -> LauncherConfig) -> Unit,
     onRefreshSnapshot: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
-    onReloadOs3: () -> Unit,
-    onClearCache: () -> Unit,
-    onResetSession: () -> Unit,
+    onOpenMemoryVault: () -> Unit,
+    onDownloadPreset: (OfflineModelPreset) -> Unit,
+    onCancelDownload: () -> Unit,
+    onImportLocalModelFile: () -> Unit,
+    onSelectLocalModel: (File) -> Unit,
+    onDeleteLocalModel: (File) -> Unit,
+    onPreloadLocalModel: () -> Unit,
+    onUnloadLocalModel: () -> Unit,
+    onClearChatHistory: () -> Unit,
     onClose: () -> Unit
 ) {
-    var showUrlDialog by remember { mutableStateOf(false) }
-    var showResetConfirm by remember { mutableStateOf(false) }
+    var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showHfTokenDialog by remember { mutableStateOf(false) }
+    var showClearChatConfirm by remember { mutableStateOf(false) }
+
     var brightnessSlider by remember(snapshot.brightness) { mutableFloatStateOf(snapshot.brightness) }
     var mediaVolSlider by remember(snapshot.mediaVolume) { mutableFloatStateOf(snapshot.mediaVolume.toFloat()) }
     var voiceVolSlider by remember(snapshot.voiceVolume) { mutableFloatStateOf(snapshot.voiceVolume.toFloat()) }
@@ -112,7 +137,7 @@ fun RabbitSettingsOverlay(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Rabbit Settings Header
+            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -137,7 +162,7 @@ fun RabbitSettingsOverlay(
                             color = RabbitColors.TextPrimary
                         )
                         Text(
-                            text = "rabbit os3 launcher // ${snapshot.deviceModel.lowercase()}",
+                            text = "r1 personal ai // ${snapshot.deviceModel.lowercase()}",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
                             color = RabbitColors.TextSecondary
@@ -166,7 +191,7 @@ fun RabbitSettingsOverlay(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "os3",
+                            text = "back",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -176,7 +201,6 @@ fun RabbitSettingsOverlay(
                 }
             }
 
-            // Scrollable Rabbit Card Deck
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -232,6 +256,490 @@ fun RabbitSettingsOverlay(
                             onUpdateConfig { it.copy(dockedKeepAwake = !it.dockedKeepAwake) }
                         },
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // ── GEMINI CLOUD & ROUTING ──
+                RabbitSectionHeader("gemini cloud & routing")
+                RabbitCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "AI routing mode",
+                            color = RabbitColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "AUTO uses Gemini online and switches to local AI offline seamlessly.",
+                            color = RabbitColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AiRoutingMode.entries.forEach { mode ->
+                                val selected = config.routingMode == mode
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) RabbitColors.Orange else RabbitColors.Border
+                                    ),
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(routingMode = mode) }
+                                    }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RabbitDivider()
+
+                    RabbitActionRow(
+                        title = "Gemini API Key",
+                        subtitle = if (config.geminiApiKey.isNotBlank()) {
+                            "Configured (${config.geminiApiKey.take(6)}••••${config.geminiApiKey.takeLast(4)})"
+                        } else {
+                            "Get a free key at aistudio.google.com/apikey"
+                        },
+                        trailingText = if (config.geminiApiKey.isNotBlank()) "READY" else "SET KEY",
+                        trailingAccent = config.geminiApiKey.isBlank(),
+                        icon = Icons.Rounded.Key,
+                        onClick = {
+                            tick()
+                            showApiKeyDialog = true
+                        }
+                    )
+
+                    RabbitDivider()
+
+                    // Gemini Model Picker
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = RabbitColors.Orange,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Gemini model",
+                                color = RabbitColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            LauncherConfig.AVAILABLE_GEMINI_MODELS.forEach { (modelId, _) ->
+                                val selected = config.geminiModel == modelId
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) RabbitColors.Orange else RabbitColors.Border
+                                    ),
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(geminiModel = modelId) }
+                                    }
+                                ) {
+                                    Text(
+                                        text = modelId,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    RabbitDivider()
+
+                    RabbitToggleRow(
+                        title = "Google Search grounding",
+                        subtitle = "Allow Gemini to search live web results when online",
+                        checked = config.enableGoogleSearch,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(enableGoogleSearch = enabled) }
+                        },
+                        icon = Icons.Rounded.Search
+                    )
+
+                    RabbitDivider()
+
+                    RabbitActionRow(
+                        title = "Memory & Gemini Context vault",
+                        subtitle = "Import Gemini Saved Info & manage local memories",
+                        trailingText = "$memoryCount ITEMS",
+                        trailingAccent = true,
+                        icon = Icons.Rounded.Psychology,
+                        onClick = {
+                            tick()
+                            onClose()
+                            onOpenMemoryVault()
+                        }
+                    )
+                }
+
+                // ── OFFLINE LOCAL AI (LITERT-LM) ──
+                RabbitSectionHeader("offline local ai (litert-lm)")
+                RabbitCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Memory,
+                                    contentDescription = null,
+                                    tint = if (localStatus.isLoaded) RabbitColors.Online else RabbitColors.TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        localStatus.isLoading -> "Loading model..."
+                                        localStatus.isLoaded -> "Loaded · ${localStatus.activeBackend}"
+                                        config.localModelPath.isNotBlank() && File(config.localModelPath).exists() -> "Ready on disk (unloaded)"
+                                        else -> "No offline model installed"
+                                    },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (localStatus.isLoaded) RabbitColors.Online else RabbitColors.TextPrimary
+                                )
+                            }
+                        }
+
+                        if (localStatus.error != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = localStatus.error,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = RabbitColors.Danger
+                            )
+                        }
+
+                        if (config.localModelPath.isNotBlank() && File(config.localModelPath).exists()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!localStatus.isLoaded && !localStatus.isLoading) {
+                                    RabbitPrimaryButton(
+                                        text = "preload ram",
+                                        onClick = {
+                                            tick()
+                                            onPreloadLocalModel()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    RabbitSecondaryButton(
+                                        text = "unload ram",
+                                        onClick = {
+                                            tick()
+                                            onUnloadLocalModel()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Download progress if active
+                        if (downloadState.isDownloading) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = downloadState.statusText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = RabbitColors.Orange
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { downloadState.progress.coerceIn(0f, 1f) },
+                                color = RabbitColors.Orange,
+                                trackColor = RabbitColors.Border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            RabbitSecondaryButton(
+                                text = "cancel download",
+                                danger = true,
+                                onClick = onCancelDownload,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else if (downloadState.error != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = downloadState.error,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = RabbitColors.Danger
+                            )
+                        }
+                    }
+
+                    RabbitDivider()
+
+                    // Installed Models List
+                    if (installedModels.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "installed models",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                color = RabbitColors.TextMuted
+                            )
+                            installedModels.forEach { file ->
+                                val selected = config.localModelPath == file.absolutePath
+                                val sizeMb = file.length() / (1024f * 1024f)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) RabbitColors.OrangeMuted else RabbitColors.SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) RabbitColors.Orange else RabbitColors.Border
+                                    ),
+                                    onClick = {
+                                        tick()
+                                        onSelectLocalModel(file)
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = file.name,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) RabbitColors.Orange else RabbitColors.TextPrimary
+                                            )
+                                            Text(
+                                                text = String.format(Locale.US, "%.0f MB · %s", sizeMb, if (selected) "ACTIVE" else "tap to select"),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                color = RabbitColors.TextSecondary
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete model",
+                                            tint = RabbitColors.TextSecondary,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clickable {
+                                                    tick()
+                                                    onDeleteLocalModel(file)
+                                                }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        RabbitDivider()
+                    }
+
+                    // 1-Tap Download Presets
+                    ModelDownloadManager.PRESETS.forEach { preset ->
+                        val alreadyExists = installedModels.any { it.name == preset.fileName }
+                        RabbitActionRow(
+                            title = "Download ${preset.name}",
+                            subtitle = "${preset.sizeLabel} · ${preset.description}",
+                            trailingText = if (alreadyExists) "INSTALLED" else "GET",
+                            trailingAccent = !alreadyExists,
+                            icon = Icons.Rounded.CloudDownload,
+                            onClick = {
+                                tick()
+                                if (!downloadState.isDownloading) {
+                                    onDownloadPreset(preset)
+                                }
+                            }
+                        )
+                        RabbitDivider()
+                    }
+
+                    RabbitActionRow(
+                        title = "Import .litertlm file from storage",
+                        subtitle = "Pick a model copied via USB or ADB",
+                        icon = Icons.Rounded.FolderOpen,
+                        onClick = {
+                            tick()
+                            onImportLocalModelFile()
+                        }
+                    )
+                    RabbitDivider()
+                    RabbitActionRow(
+                        title = "Hugging Face token (optional)",
+                        subtitle = if (config.hfToken.isNotBlank()) "Token saved (for gated Gemma models)" else "Only needed for gated Hugging Face repos",
+                        trailingText = if (config.hfToken.isNotBlank()) "SET" else null,
+                        icon = Icons.Rounded.Key,
+                        onClick = {
+                            tick()
+                            showHfTokenDialog = true
+                        }
+                    )
+                    RabbitDivider()
+                    RabbitToggleRow(
+                        title = "GPU acceleration (OpenCL)",
+                        subtitle = "Auto-falls back to CPU if Pixel 4a / LineageOS lacks OpenCL",
+                        checked = config.localUseGpu,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(localUseGpu = enabled) }
+                        },
+                        icon = Icons.Rounded.Memory
+                    )
+                }
+
+                // ── VOICE & R1 CONTROLS ──
+                RabbitSectionHeader("voice & r1 controls")
+                RabbitCard {
+                    RabbitToggleRow(
+                        title = "Speak replies aloud (offline TTS)",
+                        subtitle = "Reads Gemini & Local AI responses like a Rabbit r1",
+                        checked = config.autoSpeakReplies,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(autoSpeakReplies = enabled) }
+                        },
+                        icon = Icons.Rounded.RecordVoiceOver
+                    )
+                    RabbitDivider()
+                    RabbitToggleRow(
+                        title = "Volume Down = Push-to-Talk",
+                        subtitle = "Use Pixel 4a Volume Down key as physical r1 voice button",
+                        checked = config.volumeDownPtt,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(volumeDownPtt = enabled) }
+                        },
+                        icon = Icons.Rounded.Mic
+                    )
+                    RabbitDivider()
+                    RabbitToggleRow(
+                        title = "Shake for settings",
+                        subtitle = "Classic r1 gesture to toggle this menu",
+                        checked = config.shakeForSettings,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(shakeForSettings = enabled) }
+                        },
+                        icon = Icons.Rounded.PhoneAndroid
+                    )
+                    RabbitDivider()
+
+                    // Voice Language pills
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = "Voice language",
+                            color = RabbitColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val langs = listOf("auto", "es-MX", "es-ES", "en-US")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            langs.forEach { lang ->
+                                val selected = config.voiceLanguage == lang
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) RabbitColors.Orange else RabbitColors.Border
+                                    ),
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(voiceLanguage = lang) }
+                                    }
+                                ) {
+                                    Text(
+                                        text = lang,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    RabbitDivider()
+                    RabbitActionRow(
+                        title = "Clear conversation history",
+                        subtitle = "Clears chat messages (keeps all local memories & Gemini Context)",
+                        icon = Icons.Rounded.DeleteForever,
+                        danger = true,
+                        onClick = {
+                            tick()
+                            showClearChatConfirm = true
+                        }
                     )
                 }
 
@@ -360,7 +868,6 @@ fun RabbitSettingsOverlay(
                     )
                     RabbitDivider()
 
-                    // Screen Timeout chips
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -441,11 +948,11 @@ fun RabbitSettingsOverlay(
                     )
                     RabbitDivider()
                     RabbitToggleRow(
-                        title = "Top OS3 status strip",
+                        title = "Top status strip",
                         subtitle = if (config.showStatusBar) {
-                            "Swipe down on bar or tap icon for settings"
+                            "Swipe down or tap icon for settings"
                         } else {
-                            "Hidden — swipe down from top edge or shake to open settings"
+                            "Hidden — swipe down from top edge or shake for settings"
                         },
                         checked = config.showStatusBar,
                         onCheckedChange = { enabled ->
@@ -460,7 +967,7 @@ fun RabbitSettingsOverlay(
                 RabbitSectionHeader("sound & haptics")
                 RabbitCard {
                     RabbitSliderRow(
-                        title = "Media volume",
+                        title = "Media / TTS volume",
                         valueLabel = "${(mediaVolSlider / snapshot.mediaMaxVolume * 100).roundToInt()}%",
                         value = mediaVolSlider,
                         valueRange = 0f..snapshot.mediaMaxVolume.toFloat(),
@@ -485,7 +992,7 @@ fun RabbitSettingsOverlay(
                     RabbitDivider()
                     RabbitToggleRow(
                         title = "Tactile haptics",
-                        subtitle = "Subtle r1-style clicks on controls",
+                        subtitle = "Subtle r1-style clicks on controls & PTT",
                         checked = config.hapticsEnabled,
                         onCheckedChange = { enabled ->
                             systemController.vibrateTick(enabled)
@@ -495,94 +1002,9 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── OS3 & CONTROLS ──
-                RabbitSectionHeader("os3 & controls")
-                RabbitCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        RabbitPrimaryButton(
-                            text = "reload os3",
-                            onClick = {
-                                tick()
-                                onReloadOs3()
-                                onClose()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        RabbitSecondaryButton(
-                            text = "clear cache",
-                            onClick = {
-                                tick()
-                                onClearCache()
-                                onClose()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Shake for settings",
-                        subtitle = "Shake Pixel 4a to toggle this menu (r1 gesture)",
-                        checked = config.shakeForSettings,
-                        onCheckedChange = { enabled ->
-                            tick()
-                            onUpdateConfig { it.copy(shakeForSettings = enabled) }
-                        },
-                        icon = Icons.Rounded.PhoneAndroid
-                    )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Double-press Vol Down -> Settings",
-                        subtitle = "Hardware shortcut to open/close settings",
-                        checked = config.volumeDownQuickSettings,
-                        onCheckedChange = { enabled ->
-                            tick()
-                            onUpdateConfig { it.copy(volumeDownQuickSettings = enabled) }
-                        },
-                        icon = Icons.Rounded.Refresh
-                    )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Desktop layout mode",
-                        subtitle = "Use desktop Chrome User-Agent on OS3",
-                        checked = config.desktopUserAgent,
-                        onCheckedChange = { enabled ->
-                            tick()
-                            onUpdateConfig { it.copy(desktopUserAgent = enabled) }
-                        },
-                        icon = Icons.Rounded.DesktopWindows
-                    )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "OS3 endpoint",
-                        subtitle = config.os3Url,
-                        icon = Icons.Rounded.Link,
-                        onClick = {
-                            tick()
-                            showUrlDialog = true
-                        }
-                    )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Reset OS3 session (Log out)",
-                        subtitle = "Clears cookies and site storage",
-                        icon = Icons.Rounded.DeleteForever,
-                        danger = true,
-                        onClick = {
-                            tick()
-                            showResetConfirm = true
-                        }
-                    )
-                }
-
                 // ── PIXEL 4A HARDWARE & SYSTEM ──
                 RabbitSectionHeader("device & system")
                 RabbitCard {
-                    // Live Telemetry Panel
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -647,15 +1069,9 @@ fun RabbitSettingsOverlay(
 
                     RabbitDivider()
 
-                    // Permissions summary
                     RabbitActionRow(
                         title = "Hardware permissions",
-                        subtitle = buildString {
-                            append("Mic: ${if (snapshot.hasMicPermission) "OK" else "NO"}")
-                            append(" · Cam: ${if (snapshot.hasCameraPermission) "OK" else "NO"}")
-                            append(" · BT: ${if (snapshot.hasBluetoothPermission) "OK" else "NO"}")
-                            append(" · Loc: ${if (snapshot.hasLocationPermission) "OK" else "NO"}")
-                        },
+                        subtitle = "Mic: ${if (snapshot.hasMicPermission) "OK" else "NO"} · Cam: ${if (snapshot.hasCameraPermission) "OK" else "NO"} · BT: ${if (snapshot.hasBluetoothPermission) "OK" else "NO"}",
                         trailingText = if (snapshot.hasMicPermission && snapshot.hasCameraPermission) "READY" else "GRANT",
                         trailingAccent = !(snapshot.hasMicPermission && snapshot.hasCameraPermission),
                         icon = Icons.Rounded.Security,
@@ -667,11 +1083,7 @@ fun RabbitSettingsOverlay(
                     RabbitDivider()
                     RabbitActionRow(
                         title = "Default Home launcher",
-                        subtitle = if (snapshot.isDefaultLauncher) {
-                            "rabbit OS3 is your active Home app"
-                        } else {
-                            "Set rabbit OS3 as default Home launcher"
-                        },
+                        subtitle = if (snapshot.isDefaultLauncher) "Active Home app" else "Set as default Home launcher",
                         trailingText = if (snapshot.isDefaultLauncher) "ACTIVE" else "SET",
                         trailingAccent = !snapshot.isDefaultLauncher,
                         icon = Icons.Rounded.Home,
@@ -683,7 +1095,7 @@ fun RabbitSettingsOverlay(
                     RabbitDivider()
                     RabbitActionRow(
                         title = "Android / LineageOS settings",
-                        subtitle = "System escape hatch for updates, SIM & advanced controls",
+                        subtitle = "System escape hatch for updates, SIM & voice packs",
                         icon = Icons.Rounded.Settings,
                         onClick = {
                             tick()
@@ -697,16 +1109,16 @@ fun RabbitSettingsOverlay(
         }
     }
 
-    if (showUrlDialog) {
-        var urlInput by remember { mutableStateOf(config.os3Url) }
+    if (showApiKeyDialog) {
+        var keyDraft by remember { mutableStateOf(config.geminiApiKey) }
         AlertDialog(
-            onDismissRequest = { showUrlDialog = false },
+            onDismissRequest = { showApiKeyDialog = false },
             containerColor = RabbitColors.Surface,
             titleContentColor = RabbitColors.TextPrimary,
             textContentColor = RabbitColors.TextSecondary,
             title = {
                 Text(
-                    text = "os3 endpoint url",
+                    text = "gemini api key",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -714,10 +1126,17 @@ fun RabbitSettingsOverlay(
             },
             text = {
                 Column {
+                    Text(
+                        text = "Stored locally on your Pixel 4a only. Get one free at aistudio.google.com/apikey",
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("AIza...", fontFamily = FontFamily.Monospace) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RabbitColors.Orange,
                             unfocusedBorderColor = RabbitColors.BorderStrong,
@@ -727,12 +1146,62 @@ fun RabbitSettingsOverlay(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(8.dp))
+                }
+            },
+            confirmButton = {
+                RabbitPrimaryButton(
+                    text = "save",
+                    onClick = {
+                        onUpdateConfig { it.copy(geminiApiKey = keyDraft.trim()) }
+                        showApiKeyDialog = false
+                    }
+                )
+            },
+            dismissButton = {
+                RabbitSecondaryButton(
+                    text = "cancel",
+                    onClick = { showApiKeyDialog = false }
+                )
+            }
+        )
+    }
+
+    if (showHfTokenDialog) {
+        var tokenDraft by remember { mutableStateOf(config.hfToken) }
+        AlertDialog(
+            onDismissRequest = { showHfTokenDialog = false },
+            containerColor = RabbitColors.Surface,
+            titleContentColor = RabbitColors.TextPrimary,
+            textContentColor = RabbitColors.TextSecondary,
+            title = {
+                Text(
+                    text = "hugging face token",
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column {
                     Text(
-                        text = "default: ${LauncherConfig.DEFAULT_OS3_URL}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        color = RabbitColors.TextMuted
+                        text = "Optional. Only needed for gated Gemma downloads (Qwen3 0.6B needs no token).",
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = tokenDraft,
+                        onValueChange = { tokenDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        placeholder = { Text("hf_...", fontFamily = FontFamily.Monospace) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RabbitColors.Orange,
+                            unfocusedBorderColor = RabbitColors.BorderStrong,
+                            focusedTextColor = RabbitColors.TextPrimary,
+                            unfocusedTextColor = RabbitColors.TextPrimary,
+                            cursorColor = RabbitColors.Orange
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
@@ -740,36 +1209,29 @@ fun RabbitSettingsOverlay(
                 RabbitPrimaryButton(
                     text = "save",
                     onClick = {
-                        val cleaned = urlInput.trim().let {
-                            if (it.startsWith("http://") || it.startsWith("https://")) it
-                            else LauncherConfig.DEFAULT_OS3_URL
-                        }
-                        onUpdateConfig { it.copy(os3Url = cleaned) }
-                        showUrlDialog = false
+                        onUpdateConfig { it.copy(hfToken = tokenDraft.trim()) }
+                        showHfTokenDialog = false
                     }
                 )
             },
             dismissButton = {
                 RabbitSecondaryButton(
-                    text = "default",
-                    onClick = {
-                        onUpdateConfig { it.copy(os3Url = LauncherConfig.DEFAULT_OS3_URL) }
-                        showUrlDialog = false
-                    }
+                    text = "cancel",
+                    onClick = { showHfTokenDialog = false }
                 )
             }
         )
     }
 
-    if (showResetConfirm) {
+    if (showClearChatConfirm) {
         AlertDialog(
-            onDismissRequest = { showResetConfirm = false },
+            onDismissRequest = { showClearChatConfirm = false },
             containerColor = RabbitColors.Surface,
             titleContentColor = RabbitColors.TextPrimary,
             textContentColor = RabbitColors.TextSecondary,
             title = {
                 Text(
-                    text = "reset os3 session?",
+                    text = "clear conversation?",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
@@ -777,17 +1239,17 @@ fun RabbitSettingsOverlay(
             },
             text = {
                 Text(
-                    text = "This clears cookies, cache, and local web storage. You will need to sign in to rabbit OS3 again.",
+                    text = "Clears the chat feed and resets the server thread. Your Local Memory Vault and Gemini Context remain untouched.",
                     fontSize = 13.sp
                 )
             },
             confirmButton = {
                 RabbitSecondaryButton(
-                    text = "reset",
+                    text = "clear",
                     danger = true,
                     onClick = {
-                        showResetConfirm = false
-                        onResetSession()
+                        showClearChatConfirm = false
+                        onClearChatHistory()
                         onClose()
                     }
                 )
@@ -795,7 +1257,7 @@ fun RabbitSettingsOverlay(
             dismissButton = {
                 RabbitSecondaryButton(
                     text = "cancel",
-                    onClick = { showResetConfirm = false }
+                    onClick = { showClearChatConfirm = false }
                 )
             }
         )

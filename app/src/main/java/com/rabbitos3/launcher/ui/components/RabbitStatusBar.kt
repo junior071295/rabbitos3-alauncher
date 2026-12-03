@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -51,10 +52,13 @@ import java.util.Locale
 @Composable
 fun RabbitStatusBar(
     snapshot: DeviceSnapshot,
-    isLoading: Boolean,
-    isOnline: Boolean,
+    engineBadgeText: String,
+    isLocalOfflineMode: Boolean,
+    isBusy: Boolean,
+    memoryCount: Int,
+    onCycleRoutingMode: () -> Unit,
+    onOpenMemoryVault: () -> Unit,
     onOpenSettings: () -> Unit,
-    onReloadOs3: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var timeText by remember { mutableStateOf(formatTime()) }
@@ -70,24 +74,20 @@ fun RabbitStatusBar(
         initialValue = 1f,
         targetValue = 0.25f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650),
+            animation = tween(durationMillis = 600),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulseAlpha"
     )
 
-    val dotColor = when {
-        !isOnline -> RabbitColors.Danger
-        isLoading -> RabbitColors.Orange
-        else -> RabbitColors.Orange
-    }
+    val dotColor = if (isLocalOfflineMode) RabbitColors.Online else RabbitColors.Orange
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(RabbitColors.Black)
             .statusBarsPadding()
-            .height(34.dp)
+            .height(36.dp)
             .pointerInput(Unit) {
                 var dragAccumulated = 0f
                 detectVerticalDragGestures(
@@ -105,28 +105,29 @@ fun RabbitStatusBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left: OS3 hardware dot + label (tap to reload)
+        // Left: Active AI Engine badge (tap to cycle AUTO / GEMINI / OFFLINE)
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onReloadOs3)
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .background(RabbitColors.Surface)
+                .clickable(onClick = onCycleRoutingMode)
+                .padding(horizontal = 7.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .alpha(if (isLoading || !isOnline) pulseAlpha else 1f)
+                    .alpha(if (isBusy) pulseAlpha else 1f)
                     .clip(CircleShape)
                     .background(dotColor)
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (isOnline) "os3" else "offline",
+                text = engineBadgeText.lowercase(),
                 fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isOnline) RabbitColors.TextPrimary else RabbitColors.Danger
+                color = if (isLocalOfflineMode) RabbitColors.Online else RabbitColors.TextPrimary
             )
         }
 
@@ -139,10 +140,10 @@ fun RabbitStatusBar(
             color = RabbitColors.TextSecondary
         )
 
-        // Right: Wi-Fi bars, BT, Battery, Settings pill
+        // Right: Wi-Fi, BT, Battery, Memory Vault, Settings
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             if (snapshot.isBluetoothEnabled) {
                 Icon(
@@ -153,13 +154,11 @@ fun RabbitStatusBar(
                 )
             }
 
-            // Minimal 4-bar Wi-Fi signal indicator
             WifiSignalBars(
                 connected = snapshot.isWifiConnected,
                 level = snapshot.wifiSignalLevel
             )
 
-            // Battery indicator
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (snapshot.isCharging) {
                     Icon(
@@ -180,6 +179,33 @@ fun RabbitStatusBar(
                         else -> RabbitColors.TextSecondary
                     }
                 )
+            }
+
+            // Memory Vault button
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(RabbitColors.SurfaceElevated)
+                    .clickable(onClick = onOpenMemoryVault)
+                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = "Memory & Gemini Context",
+                    tint = RabbitColors.TextPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+                if (memoryCount > 0) {
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = memoryCount.toString(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RabbitColors.Orange
+                    )
+                }
             }
 
             // Settings button

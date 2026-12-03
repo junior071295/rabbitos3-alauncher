@@ -1,24 +1,20 @@
 package com.rabbitos3.launcher
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Message
-import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.view.KeyEvent
 import android.view.WindowManager
-import android.webkit.CookieManager
-import android.webkit.PermissionRequest
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -33,89 +29,73 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import com.rabbitos3.launcher.ai.AssistantCoordinator
+import com.rabbitos3.launcher.ai.GeminiInteractionsClient
+import com.rabbitos3.launcher.ai.LocalLiteRtEngine
+import com.rabbitos3.launcher.ai.ModelDownloadManager
+import com.rabbitos3.launcher.ai.OfflineModelPreset
+import com.rabbitos3.launcher.ai.VoiceController
+import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.DeviceSnapshot
 import com.rabbitos3.launcher.data.LauncherConfig
 import com.rabbitos3.launcher.data.LauncherPrefs
+import com.rabbitos3.launcher.data.LocalMemoryDb
 import com.rabbitos3.launcher.data.SystemController
 import com.rabbitos3.launcher.sensor.ShakeDetector
-import com.rabbitos3.launcher.ui.components.OfflineOverlay
+import com.rabbitos3.launcher.ui.assistant.AssistantWorkspace
 import com.rabbitos3.launcher.ui.components.RabbitStatusBar
+import com.rabbitos3.launcher.ui.memory.MemoryVaultOverlay
 import com.rabbitos3.launcher.ui.settings.RabbitSettingsOverlay
 import com.rabbitos3.launcher.ui.theme.RabbitColors
 import com.rabbitos3.launcher.ui.theme.RabbitOS3Theme
-import com.rabbitos3.launcher.ui.webview.Os3WebCallbacks
-import com.rabbitos3.launcher.ui.webview.Os3WebViewFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var launcherPrefs: LauncherPrefs
     private lateinit var systemController: SystemController
+    private lateinit var memoryDb: LocalMemoryDb
+    private lateinit var localEngine: LocalLiteRtEngine
+    private lateinit var modelDownloadManager: ModelDownloadManager
+    private lateinit var voiceController: VoiceController
+    private lateinit var coordinator: AssistantCoordinator
     private lateinit var shakeDetector: ShakeDetector
-
-    private var mainWebView: WebView? = null
-    private val popupWebViewState = MutableStateFlow<WebView?>(null)
 
     private val snapshotState = MutableStateFlow(DeviceSnapshot())
     private val settingsOpenState = MutableStateFlow(false)
-    private val isLoadingState = MutableStateFlow(true)
-    private val loadProgressState = MutableStateFlow(0)
-    private val mainFrameErrorState = MutableStateFlow<String?>(null)
+    private val memoryVaultOpenState = MutableStateFlow(false)
+    private val installedModelsState = MutableStateFlow<List<File>>(emptyList())
+    private val pendingVisionFileState = MutableStateFlow<File?>(null)
 
-    private var pendingWebPermission: PermissionRequest? = null
-    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingCameraUri: Uri? = null
-
-    private var lastLoadedUrl: String? = null
-    private var lastDesktopUa: Boolean = false
-    private var lastVolDownPressMs: Long = 0L
-
+    private var activeCameraFile: File? = null
     private var connectivityManager: ConnectivityManager? = null
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            runOnUiThread {
-                refreshSnapshot()
-                if (mainFrameErrorState.value != null) {
-                    mainFrameErrorState.value = null
-                    mainWebView?.reload()
-                }
-            }
+            runOnUiThread { refreshSnapshot() }
         }
 
         override fun onLost(network: Network) {
@@ -124,54 +104,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private val runtimePermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             refreshSnapshot()
-            val pending = pendingWebPermission
-            pendingWebPermission = null
-            if (pending != null) {
-                val grantedResources = pending.resources.filter { res ->
-                    when (res) {
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                            results[Manifest.permission.RECORD_AUDIO] == true ||
-                                systemController.hasPermission(Manifest.permission.RECORD_AUDIO)
-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                            results[Manifest.permission.CAMERA] == true ||
-                                systemController.hasPermission(Manifest.permission.CAMERA)
-                        else -> true
-                    }
-                }
-                if (grantedResources.isNotEmpty()) {
-                    pending.grant(grantedResources.toTypedArray())
-                } else {
-                    pending.deny()
+        }
+
+    private val captureVisionLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val raw = activeCameraFile
+            activeCameraFile = null
+            if (success && raw != null && raw.exists()) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val resized = compressVisionImage(raw)
+                    pendingVisionFileState.value = resized
                 }
             }
         }
 
-    private val fileChooserLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val callback = fileChooserCallback
-            fileChooserCallback = null
-            val cameraUri = pendingCameraUri
-            pendingCameraUri = null
-
-            if (callback == null) return@registerForActivityResult
-            if (result.resultCode != Activity.RESULT_OK) {
-                callback.onReceiveValue(null)
-                return@registerForActivityResult
-            }
-
-            val data = result.data
-            val uris: Array<Uri>? = when {
-                data?.clipData != null -> {
-                    val clip = data.clipData!!
-                    Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+    private val importModelLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                val fileName = resolveDisplayName(uri)
+                lifecycleScope.launch {
+                    val res = modelDownloadManager.importLocalUri(uri, fileName)
+                    res.onSuccess { file ->
+                        launcherPrefs.update { it.copy(localModelPath = file.absolutePath) }
+                        refreshInstalledModels()
+                        Toast.makeText(this@MainActivity, "Imported ${file.name}", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                data?.data != null -> arrayOf(data.data!!)
-                cameraUri != null -> arrayOf(cameraUri)
-                else -> null
             }
-            callback.onReceiveValue(uris)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -180,45 +141,46 @@ class MainActivity : ComponentActivity() {
 
         launcherPrefs = LauncherPrefs(this)
         systemController = SystemController(this)
+        memoryDb = LocalMemoryDb(this)
+        localEngine = LocalLiteRtEngine(this)
+        modelDownloadManager = ModelDownloadManager(this)
+        voiceController = VoiceController(this) { spokenText ->
+            handleSendMessage(spokenText)
+        }
+        coordinator = AssistantCoordinator(
+            memoryDb = memoryDb,
+            prefs = launcherPrefs,
+            geminiClient = GeminiInteractionsClient(),
+            localEngine = localEngine,
+            voiceController = voiceController
+        )
         shakeDetector = ShakeDetector(this) {
             if (launcherPrefs.config.value.shakeForSettings) {
                 systemController.vibrateTick(launcherPrefs.config.value.hapticsEnabled)
-                settingsOpenState.value = !settingsOpenState.value
-                if (settingsOpenState.value) refreshSnapshot()
+                if (memoryVaultOpenState.value) {
+                    memoryVaultOpenState.value = false
+                } else {
+                    settingsOpenState.value = !settingsOpenState.value
+                    if (settingsOpenState.value) refreshSnapshot()
+                }
             }
         }
 
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
 
-        val initialConfig = launcherPrefs.config.value
-        lastDesktopUa = initialConfig.desktopUserAgent
-        lastLoadedUrl = initialConfig.os3Url
-
-        mainWebView = Os3WebViewFactory.createMainWebView(
-            context = this,
-            desktopMode = initialConfig.desktopUserAgent,
-            callbacks = Os3WebCallbacks(
-                onLoadingChanged = { isLoadingState.value = it },
-                onProgressChanged = { loadProgressState.value = it },
-                onMainFrameError = { mainFrameErrorState.value = it },
-                onPermissionRequest = { req -> handleWebPermissionRequest(req) },
-                onFileChooser = { cb, params -> handleFileChooser(cb, params) },
-                onOpenPopup = { msg -> openPopupWebView(msg) },
-                onClosePopup = { closePopupWebView() }
-            )
-        ).also { it.loadUrl(initialConfig.os3Url) }
-
         refreshSnapshot()
-        applyWindowBehavior(initialConfig, snapshotState.value)
+        refreshInstalledModels()
+        applyWindowBehavior(launcherPrefs.config.value, snapshotState.value)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
                     settingsOpenState.value -> settingsOpenState.value = false
-                    popupWebViewState.value != null -> closePopupWebView()
-                    mainWebView?.canGoBack() == true -> mainWebView?.goBack()
-                    // Home launcher: absorb back press so we stay dedicated to rabbit OS3
+                    memoryVaultOpenState.value -> memoryVaultOpenState.value = false
+                    voiceController.state.value.isListening -> voiceController.stopListening()
+                    coordinator.state.value.isThinking -> coordinator.cancelGeneration()
+                    // Dedicated Home launcher: never exit
                 }
             }
         })
@@ -228,32 +190,26 @@ class MainActivity : ComponentActivity() {
                 val config by launcherPrefs.config.collectAsState()
                 val snapshot by snapshotState.collectAsState()
                 val settingsOpen by settingsOpenState.collectAsState()
-                val isLoading by isLoadingState.collectAsState()
-                val loadProgress by loadProgressState.collectAsState()
-                val mainError by mainFrameErrorState.collectAsState()
-                val popupWebView by popupWebViewState.collectAsState()
+                val memoryOpen by memoryVaultOpenState.collectAsState()
+                val assistantState by coordinator.state.collectAsState()
+                val voiceState by voiceController.state.collectAsState()
+                val localStatus by localEngine.status.collectAsState()
+                val downloadState by modelDownloadManager.state.collectAsState()
+                val installedModels by installedModelsState.collectAsState()
+                val pendingVisionFile by pendingVisionFileState.collectAsState()
 
-                // React to config & charging changes for window flags / URL / UA
-                LaunchedEffect(config, snapshot.isCharging) {
-                    applyWindowBehavior(config, snapshot)
-                    val wv = mainWebView ?: return@LaunchedEffect
-                    if (config.desktopUserAgent != lastDesktopUa) {
-                        lastDesktopUa = config.desktopUserAgent
-                        Os3WebViewFactory.applySettings(wv, config.desktopUserAgent)
-                        wv.reload()
-                    }
-                    if (config.os3Url != lastLoadedUrl) {
-                        lastLoadedUrl = config.os3Url
-                        wv.loadUrl(config.os3Url)
-                    }
-                    if (config.shakeForSettings) {
-                        shakeDetector.start()
-                    } else {
-                        shakeDetector.stop()
-                    }
+                val isLocalOfflineMode = computeIsLocalMode(config, snapshot.hasInternet)
+                val engineBadge = when (config.routingMode) {
+                    AiRoutingMode.LOCAL_ONLY -> "local"
+                    AiRoutingMode.CLOUD_ONLY -> "gemini"
+                    AiRoutingMode.AUTO -> if (isLocalOfflineMode) "local" else "gemini"
                 }
 
-                // Periodic lightweight hardware telemetry refresh while foregrounded
+                LaunchedEffect(config, snapshot.isCharging) {
+                    applyWindowBehavior(config, snapshot)
+                    if (config.shakeForSettings) shakeDetector.start() else shakeDetector.stop()
+                }
+
                 LaunchedEffect(settingsOpen) {
                     val intervalMs = if (settingsOpen) 2_500L else 12_000L
                     while (true) {
@@ -262,96 +218,302 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LauncherRoot(
-                    activity = this@MainActivity,
-                    webView = mainWebView!!,
-                    popupWebView = popupWebView,
-                    config = config,
-                    snapshot = snapshot,
-                    settingsOpen = settingsOpen,
-                    isLoading = isLoading,
-                    loadProgress = loadProgress,
-                    mainError = mainError,
-                    systemController = systemController,
-                    onOpenSettings = {
-                        systemController.vibrateTick(config.hapticsEnabled)
-                        refreshSnapshot()
-                        settingsOpenState.value = true
-                    },
-                    onCloseSettings = { settingsOpenState.value = false },
-                    onClosePopup = { closePopupWebView() },
-                    onUpdateConfig = { launcherPrefs.update(it) },
-                    onRefreshSnapshot = { refreshSnapshot() },
-                    onRequestRuntimePermissions = { requestAllHardwarePermissions() },
-                    onReloadOs3 = {
-                        mainFrameErrorState.value = null
-                        mainWebView?.reload()
-                    },
-                    onClearCache = {
-                        mainFrameErrorState.value = null
-                        mainWebView?.let { Os3WebViewFactory.clearCacheOnly(it) }
-                    },
-                    onResetSession = {
-                        mainFrameErrorState.value = null
-                        mainWebView?.let {
-                            Os3WebViewFactory.resetSessionAndReload(it, launcherPrefs.config.value.os3Url)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(RabbitColors.Black)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .imePadding()
+                    ) {
+                        if (config.showStatusBar) {
+                            RabbitStatusBar(
+                                snapshot = snapshot,
+                                engineBadgeText = engineBadge,
+                                isLocalOfflineMode = isLocalOfflineMode,
+                                isBusy = assistantState.isThinking || localStatus.isLoading || voiceState.isListening,
+                                memoryCount = assistantState.memories.size,
+                                onCycleRoutingMode = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    val next = when (config.routingMode) {
+                                        AiRoutingMode.AUTO -> AiRoutingMode.LOCAL_ONLY
+                                        AiRoutingMode.LOCAL_ONLY -> AiRoutingMode.CLOUD_ONLY
+                                        AiRoutingMode.CLOUD_ONLY -> AiRoutingMode.AUTO
+                                    }
+                                    launcherPrefs.update { it.copy(routingMode = next) }
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Mode: ${next.label.uppercase()}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onOpenMemoryVault = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    memoryVaultOpenState.value = true
+                                },
+                                onOpenSettings = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    refreshSnapshot()
+                                    refreshInstalledModels()
+                                    settingsOpenState.value = true
+                                }
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            AssistantWorkspace(
+                                uiState = assistantState,
+                                voiceState = voiceState,
+                                localStatus = localStatus,
+                                config = config,
+                                isOnline = snapshot.hasInternet,
+                                isLocalOfflineMode = isLocalOfflineMode,
+                                pendingImageFile = pendingVisionFile,
+                                onSendMessage = { text -> handleSendMessage(text) },
+                                onToggleVoicePtt = { toggleVoicePtt() },
+                                onStopAll = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    voiceController.stopListening()
+                                    coordinator.cancelGeneration()
+                                },
+                                onCaptureVisionPhoto = { launchVisionCamera() },
+                                onClearPendingPhoto = { pendingVisionFileState.value = null },
+                                onDismissError = { coordinator.dismissError() },
+                                onOpenMemoryVault = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    memoryVaultOpenState.value = true
+                                },
+                                onOpenSettings = {
+                                    systemController.vibrateTick(config.hapticsEnabled)
+                                    refreshSnapshot()
+                                    refreshInstalledModels()
+                                    settingsOpenState.value = true
+                                }
+                            )
+
+                            // Hidden top swipe-down handle when status bar is hidden
+                            if (!config.showStatusBar) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(24.dp)
+                                        .align(Alignment.TopCenter)
+                                        .pointerInput(Unit) {
+                                            var dragAccumulated = 0f
+                                            detectVerticalDragGestures(
+                                                onDragStart = { dragAccumulated = 0f },
+                                                onVerticalDrag = { _, dragAmount ->
+                                                    dragAccumulated += dragAmount
+                                                    if (dragAccumulated > 36f) {
+                                                        dragAccumulated = -9999f
+                                                        refreshSnapshot()
+                                                        settingsOpenState.value = true
+                                                    }
+                                                }
+                                            )
+                                        }
+                                )
+                            }
                         }
                     }
-                )
+
+                    // Memory & Gemini Context Vault Overlay
+                    AnimatedVisibility(
+                        visible = memoryOpen,
+                        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 10 }),
+                        exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 10 })
+                    ) {
+                        MemoryVaultOverlay(
+                            geminiContext = assistantState.geminiContext,
+                            memories = assistantState.memories,
+                            onSaveGeminiContext = { coordinator.updateGeminiContext(it) },
+                            onAddMemory = { fact, cat -> coordinator.addManualMemory(fact, cat) },
+                            onDeleteMemory = { coordinator.deleteMemory(it) },
+                            onExportJson = { coordinator.exportMemoryJson() },
+                            onImportRaw = { raw, done -> coordinator.importMemoryOrGeminiInfo(raw, done) },
+                            onClose = { memoryVaultOpenState.value = false }
+                        )
+                    }
+
+                    // Coherent Rabbit r1 Settings Overlay
+                    AnimatedVisibility(
+                        visible = settingsOpen,
+                        enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 8 }),
+                        exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 8 })
+                    ) {
+                        RabbitSettingsOverlay(
+                            activity = this@MainActivity,
+                            snapshot = snapshot,
+                            config = config,
+                            localStatus = localStatus,
+                            downloadState = downloadState,
+                            installedModels = installedModels,
+                            memoryCount = assistantState.memories.size,
+                            systemController = systemController,
+                            onUpdateConfig = { launcherPrefs.update(it) },
+                            onRefreshSnapshot = { refreshSnapshot() },
+                            onRequestRuntimePermissions = { requestAllHardwarePermissions() },
+                            onOpenMemoryVault = { memoryVaultOpenState.value = true },
+                            onDownloadPreset = { preset -> downloadOfflinePreset(preset) },
+                            onCancelDownload = { modelDownloadManager.cancelDownload() },
+                            onImportLocalModelFile = { importModelLauncher.launch(arrayOf("*/*")) },
+                            onSelectLocalModel = { file ->
+                                launcherPrefs.update { it.copy(localModelPath = file.absolutePath) }
+                            },
+                            onDeleteLocalModel = { file ->
+                                lifecycleScope.launch {
+                                    if (config.localModelPath == file.absolutePath) {
+                                        localEngine.unload()
+                                        launcherPrefs.update { it.copy(localModelPath = "") }
+                                    }
+                                    modelDownloadManager.deleteModel(file)
+                                    refreshInstalledModels()
+                                }
+                            },
+                            onPreloadLocalModel = {
+                                lifecycleScope.launch {
+                                    val cfg = launcherPrefs.config.value
+                                    val sysPrompt = withContext(Dispatchers.IO) {
+                                        memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
+                                    }
+                                    localEngine.ensureLoaded(cfg.localModelPath, cfg.localUseGpu, sysPrompt)
+                                }
+                            },
+                            onUnloadLocalModel = {
+                                lifecycleScope.launch { localEngine.unload() }
+                            },
+                            onClearChatHistory = { coordinator.clearConversationHistory() },
+                            onClose = { settingsOpenState.value = false }
+                        )
+                    }
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Pressing Home returns cleanly to OS3 from Settings
-        if (settingsOpenState.value) {
-            settingsOpenState.value = false
-        }
+        settingsOpenState.value = false
+        memoryVaultOpenState.value = false
     }
 
     override fun onResume() {
         super.onResume()
-        mainWebView?.onResume()
         refreshSnapshot()
+        refreshInstalledModels()
         val cfg = launcherPrefs.config.value
         applyWindowBehavior(cfg, snapshotState.value)
-        if (cfg.shakeForSettings) {
-            shakeDetector.start()
-        }
+        if (cfg.shakeForSettings) shakeDetector.start()
     }
 
     override fun onPause() {
         super.onPause()
         shakeDetector.stop()
-        CookieManager.getInstance().flush()
-        mainWebView?.onPause()
     }
 
     override fun onDestroy() {
         shakeDetector.stop()
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
-        closePopupWebView()
-        mainWebView?.destroy()
-        mainWebView = null
+        voiceController.destroy()
+        localEngine.shutdown()
         super.onDestroy()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val cfg = launcherPrefs.config.value
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && cfg.volumeDownQuickSettings) {
-            val now = System.currentTimeMillis()
-            if (now - lastVolDownPressMs < 400L) {
-                lastVolDownPressMs = 0L
-                systemController.vibrateTick(cfg.hapticsEnabled)
-                settingsOpenState.value = !settingsOpenState.value
-                if (settingsOpenState.value) refreshSnapshot()
-                return true
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
+            cfg.volumeDownPtt &&
+            !settingsOpenState.value &&
+            !memoryVaultOpenState.value
+        ) {
+            if (event?.repeatCount == 0) {
+                toggleVoicePtt()
             }
-            lastVolDownPressMs = now
+            return true
         }
         return super.onKeyDown(keyCode, event)
     }
+
+    private fun handleSendMessage(text: String) {
+        val photo = pendingVisionFileState.value
+        pendingVisionFileState.value = null
+        coordinator.sendUserMessage(
+            rawText = text,
+            hasInternet = snapshotState.value.hasInternet,
+            imageFile = photo
+        )
+    }
+
+    private fun toggleVoicePtt() {
+        val cfg = launcherPrefs.config.value
+        systemController.vibrateTick(cfg.hapticsEnabled)
+
+        if (!systemController.hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
+        }
+
+        if (voiceController.state.value.isListening) {
+            voiceController.stopListening()
+        } else {
+            val preferOffline = computeIsLocalMode(cfg, snapshotState.value.hasInternet)
+            voiceController.startListening(cfg.voiceLanguage, preferOffline = preferOffline)
+        }
+    }
+
+    private fun launchVisionCamera() {
+        val cfg = launcherPrefs.config.value
+        systemController.vibrateTick(cfg.hapticsEnabled)
+
+        if (!systemController.hasPermission(Manifest.permission.CAMERA)) {
+            runtimePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            return
+        }
+
+        runCatching {
+            val dir = File(cacheDir, "captures").apply { mkdirs() }
+            val photoFile = File(dir, "vision_${System.currentTimeMillis()}.jpg")
+            activeCameraFile = photoFile
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+            captureVisionLauncher.launch(uri)
+        }.onFailure {
+            Toast.makeText(this, "Camera unavailable", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun downloadOfflinePreset(preset: OfflineModelPreset) {
+        lifecycleScope.launch {
+            val res = modelDownloadManager.downloadModel(preset, launcherPrefs.config.value.hfToken)
+            res.onSuccess { file ->
+                launcherPrefs.update { it.copy(localModelPath = file.absolutePath) }
+                refreshInstalledModels()
+                Toast.makeText(this@MainActivity, "${preset.name} ready offline!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun refreshInstalledModels() {
+        val models = modelDownloadManager.listInstalledModels()
+        installedModelsState.value = models
+        // Auto-select first found .litertlm model (e.g. pushed via ADB) if none selected yet
+        val currentPath = launcherPrefs.config.value.localModelPath
+        if ((currentPath.isBlank() || !File(currentPath).exists()) && models.isNotEmpty()) {
+            launcherPrefs.update { it.copy(localModelPath = models.first().absolutePath) }
+        }
+    }
+
+    private fun computeIsLocalMode(config: LauncherConfig, hasInternet: Boolean): Boolean =
+        when (config.routingMode) {
+            AiRoutingMode.LOCAL_ONLY -> true
+            AiRoutingMode.CLOUD_ONLY -> false
+            AiRoutingMode.AUTO -> !(hasInternet && config.geminiApiKey.isNotBlank())
+        }
 
     private fun refreshSnapshot() {
         snapshotState.value = systemController.captureSnapshot()
@@ -378,30 +540,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleWebPermissionRequest(request: PermissionRequest) {
-        runOnUiThread {
-            val needed = mutableListOf<String>()
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources &&
-                !systemController.hasPermission(Manifest.permission.RECORD_AUDIO)
-            ) {
-                needed.add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources &&
-                !systemController.hasPermission(Manifest.permission.CAMERA)
-            ) {
-                needed.add(Manifest.permission.CAMERA)
-            }
-
-            if (needed.isEmpty()) {
-                request.grant(request.resources)
-            } else {
-                pendingWebPermission?.deny()
-                pendingWebPermission = request
-                runtimePermissionLauncher.launch(needed.toTypedArray())
-            }
-        }
-    }
-
     private fun requestAllHardwarePermissions() {
         val perms = buildList {
             add(Manifest.permission.RECORD_AUDIO)
@@ -421,242 +559,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleFileChooser(
-        callback: ValueCallback<Array<Uri>>,
-        params: WebChromeClient.FileChooserParams
-    ): Boolean {
-        fileChooserCallback?.onReceiveValue(null)
-        fileChooserCallback = callback
-
-        val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = params.acceptTypes.firstOrNull()?.takeIf { it.isNotBlank() } ?: "*/*"
-            putExtra(
-                Intent.EXTRA_ALLOW_MULTIPLE,
-                params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-            )
+    private fun resolveDisplayName(uri: Uri): String {
+        val cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        cursor?.use { c ->
+            if (c.moveToFirst()) return c.getString(0).orEmpty()
         }
-
-        val initialIntents = mutableListOf<Intent>()
-        if (systemController.hasPermission(Manifest.permission.CAMERA)) {
-            runCatching {
-                val capturesDir = File(cacheDir, "captures").apply { mkdirs() }
-                val photoFile = File(capturesDir, "os3_${System.currentTimeMillis()}.jpg")
-                val photoUri = FileProvider.getUriForFile(
-                    this,
-                    "${packageName}.fileprovider",
-                    photoFile
-                )
-                pendingCameraUri = photoUri
-                initialIntents.add(
-                    Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
-                        putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
-                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                    }
-                )
-            }
-        }
-
-        val chooser = Intent.createChooser(contentIntent, "Attach to rabbit OS3").apply {
-            if (initialIntents.isNotEmpty()) {
-                putExtra(Intent.EXTRA_INITIAL_INTENTS, initialIntents.toTypedArray())
-            }
-        }
-
-        return runCatching {
-            fileChooserLauncher.launch(chooser)
-            true
-        }.getOrElse {
-            fileChooserCallback = null
-            pendingCameraUri = null
-            false
-        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "offline_model.litertlm"
     }
 
-    private fun openPopupWebView(resultMsg: Message) {
-        closePopupWebView()
-        val popup = Os3WebViewFactory.createPopupWebView(
-            context = this,
-            desktopMode = launcherPrefs.config.value.desktopUserAgent,
-            onClose = { closePopupWebView() }
-        )
-        popupWebViewState.value = popup
-        val transport = resultMsg.obj as? WebView.WebViewTransport
-        transport?.webView = popup
-        resultMsg.sendToTarget()
-    }
+    private fun compressVisionImage(source: File): File = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.absolutePath, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        val sampleSize = (maxDim / 1024).coerceAtLeast(1)
 
-    private fun closePopupWebView() {
-        val current = popupWebViewState.value ?: return
-        popupWebViewState.value = null
-        current.destroy()
-        CookieManager.getInstance().flush()
-    }
-}
-
-@Composable
-private fun LauncherRoot(
-    activity: Activity,
-    webView: WebView,
-    popupWebView: WebView?,
-    config: LauncherConfig,
-    snapshot: DeviceSnapshot,
-    settingsOpen: Boolean,
-    isLoading: Boolean,
-    loadProgress: Int,
-    mainError: String?,
-    systemController: SystemController,
-    onOpenSettings: () -> Unit,
-    onCloseSettings: () -> Unit,
-    onClosePopup: () -> Unit,
-    onUpdateConfig: ((LauncherConfig) -> LauncherConfig) -> Unit,
-    onRefreshSnapshot: () -> Unit,
-    onRequestRuntimePermissions: () -> Unit,
-    onReloadOs3: () -> Unit,
-    onClearCache: () -> Unit,
-    onResetSession: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(RabbitColors.Black)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .imePadding()
-        ) {
-            if (config.showStatusBar) {
-                RabbitStatusBar(
-                    snapshot = snapshot,
-                    isLoading = isLoading,
-                    isOnline = snapshot.hasInternet && mainError == null,
-                    onOpenSettings = onOpenSettings,
-                    onReloadOs3 = onReloadOs3
-                )
-            }
-
-            if (isLoading && loadProgress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { loadProgress / 100f },
-                    color = RabbitColors.Orange,
-                    trackColor = RabbitColors.Black,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                AndroidView(
-                    factory = { webView },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Invisible top pull-down handle when status bar is hidden so user can always reach settings
-                if (!config.showStatusBar) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(24.dp)
-                            .align(Alignment.TopCenter)
-                            .pointerInput(Unit) {
-                                var dragAccumulated = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = { dragAccumulated = 0f },
-                                    onVerticalDrag = { _, dragAmount ->
-                                        dragAccumulated += dragAmount
-                                        if (dragAccumulated > 36f) {
-                                            dragAccumulated = -9999f
-                                            onOpenSettings()
-                                        }
-                                    }
-                                )
-                            }
-                    )
-                }
-
-                if (mainError != null) {
-                    OfflineOverlay(
-                        errorMessage = mainError,
-                        onOpenWifi = { systemController.openWifiPanel(activity) },
-                        onOpenSettings = onOpenSettings,
-                        onRetry = onReloadOs3
-                    )
-                }
-            }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bmp = BitmapFactory.decodeFile(source.absolutePath, opts) ?: return source
+        val out = File(source.parentFile, "vision_opt_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(out).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
         }
-
-        // Auth0 / OAuth popup WebView modal if OS3 spawns a sign-in window
-        if (popupWebView != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(RabbitColors.Black)
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "os3 sign-in",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RabbitColors.TextPrimary
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = RabbitColors.SurfaceElevated,
-                        onClick = onClosePopup
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = RabbitColors.Orange,
-                            modifier = Modifier
-                                .padding(6.dp)
-                                .size(16.dp)
-                        )
-                    }
-                }
-                AndroidView(
-                    factory = { popupWebView },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
-            }
-        }
-
-        // Coherent Rabbit r1 Settings Overlay
-        AnimatedVisibility(
-            visible = settingsOpen,
-            enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 8 }),
-            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 8 })
-        ) {
-            RabbitSettingsOverlay(
-                activity = activity,
-                snapshot = snapshot,
-                config = config,
-                systemController = systemController,
-                onUpdateConfig = onUpdateConfig,
-                onRefreshSnapshot = onRefreshSnapshot,
-                onRequestRuntimePermissions = onRequestRuntimePermissions,
-                onReloadOs3 = onReloadOs3,
-                onClearCache = onClearCache,
-                onResetSession = onResetSession,
-                onClose = onCloseSettings
-            )
-        }
-    }
+        bmp.recycle()
+        source.delete()
+        out
+    }.getOrDefault(source)
 }
