@@ -145,18 +145,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        val geminiClient = GeminiInteractionsClient()
         launcherPrefs = LauncherPrefs(this)
         systemController = SystemController(this)
         memoryDb = LocalMemoryDb(this)
         localEngine = LocalLiteRtEngine(this)
         modelDownloadManager = ModelDownloadManager(this)
-        voiceController = VoiceController(this) { spokenText ->
+        voiceController = VoiceController(this, geminiClient) { spokenText ->
             handleSendMessage(spokenText)
         }
         coordinator = AssistantCoordinator(
             memoryDb = memoryDb,
             prefs = launcherPrefs,
-            geminiClient = GeminiInteractionsClient(),
+            geminiClient = geminiClient,
             localEngine = localEngine,
             voiceController = voiceController
         )
@@ -167,7 +168,10 @@ class MainActivity : ComponentActivity() {
                     memoryVaultOpenState.value = false
                 } else {
                     settingsOpenState.value = !settingsOpenState.value
-                    if (settingsOpenState.value) refreshSnapshot()
+                    if (settingsOpenState.value) {
+                        refreshSnapshot()
+                        voiceController.refreshLocalVoices()
+                    }
                 }
             }
         }
@@ -197,6 +201,7 @@ class MainActivity : ComponentActivity() {
             val assistantState by coordinator.state.collectAsState()
             val learningState by coordinator.learningEngine.activity.collectAsState()
             val voiceState by voiceController.state.collectAsState()
+            val availableLocalVoices by voiceController.availableLocalVoices.collectAsState()
             val localStatus by localEngine.status.collectAsState()
             val downloadState by modelDownloadManager.state.collectAsState()
             val installedModels by installedModelsState.collectAsState()
@@ -219,6 +224,28 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(config, snapshot.isCharging, effectiveDark) {
                     applyWindowBehavior(config, snapshot, effectiveDark)
                     if (config.shakeForSettings) shakeDetector.start() else shakeDetector.stop()
+                }
+
+                // Smart dedicated-device auto-preload: keep offline model warm in RAM when offline or in LOCAL_ONLY mode
+                LaunchedEffect(
+                    isLocalOfflineMode,
+                    config.autoPreloadLocalModel,
+                    config.localModelPath,
+                    config.acceleratorMode
+                ) {
+                    if (isLocalOfflineMode &&
+                        config.autoPreloadLocalModel &&
+                        config.localModelPath.isNotBlank() &&
+                        File(config.localModelPath).exists() &&
+                        !localStatus.isLoaded &&
+                        !localStatus.isLoading
+                    ) {
+                        delay(800L)
+                        val sysPrompt = withContext(Dispatchers.IO) {
+                            memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
+                        }
+                        localEngine.ensureLoaded(config.localModelPath, config.acceleratorMode, sysPrompt)
+                    }
                 }
 
                 // Periodic telemetry + autonomous background web learning while idle on Wi-Fi
@@ -397,6 +424,9 @@ class MainActivity : ComponentActivity() {
                             activity = this@MainActivity,
                             snapshot = snapshot,
                             config = config,
+                            hardwareProfile = localEngine.hardwareProfile,
+                            voiceState = voiceState,
+                            availableLocalVoices = availableLocalVoices,
                             localStatus = localStatus,
                             downloadState = downloadState,
                             installedModels = installedModels,
@@ -404,7 +434,10 @@ class MainActivity : ComponentActivity() {
                             knowledgeCount = assistantState.knowledge.size,
                             systemController = systemController,
                             onUpdateConfig = { launcherPrefs.update(it) },
-                            onRefreshSnapshot = { refreshSnapshot() },
+                            onRefreshSnapshot = {
+                                refreshSnapshot()
+                                voiceController.refreshLocalVoices()
+                            },
                             onRequestRuntimePermissions = { requestAllHardwarePermissions() },
                             onOpenMemoryVault = { memoryVaultOpenState.value = true },
                             onDownloadPreset = { preset -> downloadOfflinePreset(preset) },
@@ -429,12 +462,20 @@ class MainActivity : ComponentActivity() {
                                     val sysPrompt = withContext(Dispatchers.IO) {
                                         memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
                                     }
-                                    localEngine.ensureLoaded(cfg.localModelPath, cfg.localUseGpu, sysPrompt)
+                                    localEngine.ensureLoaded(cfg.localModelPath, cfg.acceleratorMode, sysPrompt)
                                 }
                             },
                             onUnloadLocalModel = {
                                 lifecycleScope.launch { localEngine.unload() }
                             },
+                            onPreviewVoice = { forceLocal ->
+                                voiceController.previewVoice(
+                                    config = launcherPrefs.config.value,
+                                    hasInternet = snapshotState.value.hasInternet,
+                                    forceLocal = forceLocal
+                                )
+                            },
+                            onStopVoicePreview = { voiceController.stopSpeaking() },
                             onClearChatHistory = { coordinator.clearConversationHistory() },
                             onClose = { settingsOpenState.value = false }
                         )

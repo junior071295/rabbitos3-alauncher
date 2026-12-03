@@ -370,6 +370,15 @@ class SystemController(private val context: Context) {
         safeStartActivity(activity, Intent(Settings.ACTION_SETTINGS))
     }
 
+    fun openTtsSettings(activity: Activity) {
+        val ttsIntent = Intent("com.android.settings.TTS_SETTINGS")
+        if (ttsIntent.resolveActivity(context.packageManager) != null) {
+            safeStartActivity(activity, ttsIntent)
+        } else {
+            safeStartActivity(activity, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
     fun openAppDetails(activity: Activity) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")

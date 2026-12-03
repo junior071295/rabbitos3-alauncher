@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class OfflineModelPreset(
     val id: String,
@@ -23,7 +23,9 @@ data class OfflineModelPreset(
     val sizeLabel: String,
     val description: String,
     val downloadUrl: String,
-    val requiresHfToken: Boolean = false
+    val requiresHfToken: Boolean = false,
+    val hardwareBadge: String = "CPU / GPU",
+    val tensorGenOnly: Int? = null
 )
 
 data class ModelDownloadState(
@@ -67,7 +69,7 @@ class ModelDownloadManager(private val context: Context) {
         _state.value = ModelDownloadState(
             isDownloading = true,
             activeModelId = preset.id,
-            statusText = "Connecting to Hugging Face..."
+            statusText = "Conectando con Hugging Face..."
         )
 
         var conn: HttpURLConnection? = null
@@ -81,7 +83,7 @@ class ModelDownloadManager(private val context: Context) {
                     instanceFollowRedirects = false
                     connectTimeout = 20_000
                     readTimeout = 30_000
-                    setRequestProperty("User-Agent", "rabbitOS3-Android/2.0")
+                    setRequestProperty("User-Agent", "JustinAssistant-Android/2.3")
                     if (hfToken.isNotBlank()) {
                         setRequestProperty("Authorization", "Bearer ${hfToken.trim()}")
                     }
@@ -96,13 +98,13 @@ class ModelDownloadManager(private val context: Context) {
                 }
             }
 
-            val finalConn = conn ?: throw IllegalStateException("Connection failed")
+            val finalConn = conn ?: throw IllegalStateException("Error de conexión")
             val statusCode = finalConn.responseCode
             if (statusCode !in 200..299) {
                 val hint = if (statusCode == 401 || statusCode == 403) {
-                    "Requires Hugging Face token & license acceptance ($statusCode)"
+                    "Requiere token de Hugging Face y aceptar licencia ($statusCode)"
                 } else {
-                    "Download failed (HTTP $statusCode)"
+                    "Error al descargar (HTTP $statusCode)"
                 }
                 throw IllegalStateException(hint)
             }
@@ -117,7 +119,7 @@ class ModelDownloadManager(private val context: Context) {
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
-                        if (cancelled) throw CancellationException("Download cancelled")
+                        if (cancelled) throw CancellationException("Descarga cancelada")
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
@@ -135,9 +137,9 @@ class ModelDownloadManager(private val context: Context) {
                                 downloadedMb = dlMb,
                                 totalMb = totalMb,
                                 statusText = if (totalMb > 0f) {
-                                    String.format("%.0f / %.0f MB", dlMb, totalMb)
+                                    String.format(Locale.US, "%.0f / %.0f MB", dlMb, totalMb)
                                 } else {
-                                    String.format("%.0f MB downloaded", dlMb)
+                                    String.format(Locale.US, "%.0f MB descargados", dlMb)
                                 }
                             )
                         }
@@ -154,18 +156,18 @@ class ModelDownloadManager(private val context: Context) {
 
             _state.value = ModelDownloadState(
                 isDownloading = false,
-                statusText = "Ready: ${preset.name}"
+                statusText = "Listo: ${preset.name}"
             )
             Result.success(targetFile)
         } catch (e: CancellationException) {
             tmpFile.delete()
-            _state.value = ModelDownloadState(isDownloading = false, statusText = "Download cancelled")
+            _state.value = ModelDownloadState(isDownloading = false, statusText = "Descarga cancelada")
             Result.failure(e)
         } catch (e: Exception) {
             tmpFile.delete()
             _state.value = ModelDownloadState(
                 isDownloading = false,
-                error = e.message ?: "Download error"
+                error = e.message ?: "Error de descarga"
             )
             Result.failure(e)
         } finally {
@@ -181,15 +183,15 @@ class ModelDownloadManager(private val context: Context) {
 
         _state.value = ModelDownloadState(
             isDownloading = true,
-            statusText = "Copying $safeName to local vault..."
+            statusText = "Copiando $safeName al almacenamiento local..."
         )
         runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(target).use { output ->
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
-            } ?: throw IllegalStateException("Cannot read selected file")
-            _state.value = ModelDownloadState(isDownloading = false, statusText = "Imported $safeName")
+            } ?: throw IllegalStateException("No se pudo leer el archivo seleccionado")
+            _state.value = ModelDownloadState(isDownloading = false, statusText = "Importado $safeName")
             target
         }.onFailure { err ->
             target.delete()
@@ -200,25 +202,82 @@ class ModelDownloadManager(private val context: Context) {
     fun deleteModel(file: File): Boolean = runCatching { file.delete() }.getOrDefault(false)
 
     companion object {
-        val PRESETS = listOf(
+        val ALL_PRESETS = listOf(
             OfflineModelPreset(
                 id = "qwen3_0_6b",
-                name = "Qwen3 0.6B (Pixel 4a Fast)",
+                name = "Qwen3 0.6B (Rápido · 6 GB RAM)",
                 fileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
                 sizeLabel = "~600 MB",
-                description = "Open license (no token). Best speed & RAM fit for Pixel 4a offline chat.",
+                description = "Sin token HF. Fluido y veloz en Pixel 4a y equipos de 6 GB RAM.",
                 downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
-                requiresHfToken = false
+                requiresHfToken = false,
+                hardwareBadge = "GPU / CPU"
+            ),
+            OfflineModelPreset(
+                id = "gemma4_e2b_gpu",
+                name = "Gemma 4 E2B GPU (OpenCL · 8+ GB)",
+                fileName = "gemma-4-E2B-it-gpu.litertlm",
+                sizeLabel = "~2.3 GB",
+                description = "Gemma 4 optimizado para GPU OpenCL. Más inteligente y veloz en equipos con 8+ GB RAM.",
+                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it-gpu.litertlm",
+                requiresHfToken = false,
+                hardwareBadge = "GPU OpenCL"
             ),
             OfflineModelPreset(
                 id = "gemma4_e2b",
-                name = "Gemma 4 E2B IT (High Quality)",
+                name = "Gemma 4 E2B Universal (8+ GB)",
                 fileName = "gemma-4-E2B-it.litertlm",
                 sizeLabel = "~2.6 GB",
-                description = "Google Gemma 4 on-device. Smarter answers; requires HF token if gated.",
+                description = "Gemma 4 universal (CPU y GPU). Excelente balance de calidad y memoria.",
                 downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
-                requiresHfToken = true
+                requiresHfToken = false,
+                hardwareBadge = "CPU / GPU"
+            ),
+            OfflineModelPreset(
+                id = "gemma4_e2b_tensor_g5",
+                name = "Gemma 4 E2B · Tensor G5 NPU",
+                fileName = "gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+                sizeLabel = "~3.2 GB",
+                description = "Compilado AOT para la NPU del Google Tensor G5. Máxima velocidad y mínima batería.",
+                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+                requiresHfToken = false,
+                hardwareBadge = "Tensor G5 NPU",
+                tensorGenOnly = 5
+            ),
+            OfflineModelPreset(
+                id = "gemma4_e2b_tensor_g6",
+                name = "Gemma 4 E2B · Tensor G6 NPU",
+                fileName = "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+                sizeLabel = "~3.4 GB",
+                description = "Compilado AOT para la NPU del Google Tensor G6. Máxima velocidad y mínima batería.",
+                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+                requiresHfToken = false,
+                hardwareBadge = "Tensor G6 NPU",
+                tensorGenOnly = 6
+            ),
+            OfflineModelPreset(
+                id = "gemma4_e4b",
+                name = "Gemma 4 E4B Flagship (12+ GB RAM)",
+                fileName = "gemma-4-E4B-it.litertlm",
+                sizeLabel = "~3.7 GB",
+                description = "Máxima inteligencia offline para dispositivos con 12 GB o más de RAM.",
+                downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+                requiresHfToken = false,
+                hardwareBadge = "Flagship 12GB+"
             )
         )
+
+        /**
+         * Returns the presets tailored to the detected hardware:
+         * - Only shows Tensor G5/G6 AOT NPU presets when that Tensor SoC is detected
+         * - Places the recommended preset for the user's phone first
+         */
+        fun presetsForHardware(profile: HardwareProfile): List<OfflineModelPreset> {
+            val filtered = ALL_PRESETS.filter { preset ->
+                preset.tensorGenOnly == null ||
+                    (profile.npuVendor == NpuVendor.GOOGLE_TENSOR && profile.tensorGeneration == preset.tensorGenOnly)
+            }
+            return filtered.sortedByDescending { it.id == profile.recommendedPresetId }
+        }
     }
 }

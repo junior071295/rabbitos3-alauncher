@@ -8,6 +8,7 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.rabbitos3.launcher.data.AcceleratorMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -30,17 +31,29 @@ data class LocalEngineStatus(
     val isGenerating: Boolean = false,
     val loadedModelName: String? = null,
     val activeBackend: String = "CPU",
+    val loadTimeMs: Long = 0L,
     val error: String? = null
+)
+
+private data class BackendCandidate(
+    val label: String,
+    val createBackend: () -> Backend
 )
 
 /**
  * Thread-safe owner for Google LiteRT-LM on-device offline LLM execution.
- * Follows LiteRT-LM lifecycle mandates:
+ * Automatically adapts to host hardware via HardwareProfiler using an NPU -> GPU -> CPU cascade:
+ * - Isolated per-vendor NPU dispatch (Google Tensor / Qualcomm Hexagon HTP) with zero library collisions
+ * - OpenCL GPU acceleration when available
+ * - XNNPack CPU fallback guaranteed on every device (including Pixel 4a / LineageOS)
+ *
+ * Strictly enforces LiteRT-LM lifecycle mandates:
  * - Single dedicated background executor for initialize, sendMessageAsync, cancelProcess, and close
  * - Close Conversation before Engine, each exactly once
- * - Automatic GPU -> CPU fallback for maximum Pixel 4a / LineageOS stability
  */
 class LocalLiteRtEngine(private val context: Context) {
+
+    val hardwareProfile: HardwareProfile = HardwareProfiler.inspect(context)
 
     private val executor = Executors.newSingleThreadExecutor()
     private val dispatcher = executor.asCoroutineDispatcher()
@@ -50,7 +63,7 @@ class LocalLiteRtEngine(private val context: Context) {
     private var engine: Engine? = null
     private var conversation: Conversation? = null
     private var loadedModelPath: String? = null
-    private var loadedWithGpu: Boolean = false
+    private var loadedAccelMode: AcceleratorMode? = null
     private var lastSystemInstruction: String = ""
 
     private val _status = MutableStateFlow(LocalEngineStatus())
@@ -58,19 +71,18 @@ class LocalLiteRtEngine(private val context: Context) {
 
     suspend fun ensureLoaded(
         modelPath: String,
-        useGpu: Boolean,
+        acceleratorMode: AcceleratorMode,
         systemInstruction: String
     ): Result<Unit> = withContext(dispatcher) {
         mutex.withLock {
             val file = File(modelPath)
             if (modelPath.isBlank() || !file.exists() || file.length() < 1_000_000L) {
                 return@withLock Result.failure(
-                    IllegalStateException("No offline .litertlm model found. Download one in Settings -> Offline AI.")
+                    IllegalStateException("Sin modelo .litertlm offline. Descarga uno en Ajustes → IA Offline.")
                 )
             }
 
-            if (engine != null && loadedModelPath == modelPath && loadedWithGpu == useGpu) {
-                // If system instruction changed significantly (e.g. new memories), refresh conversation
+            if (engine != null && loadedModelPath == modelPath && loadedAccelMode == acceleratorMode) {
                 if (conversation == null || lastSystemInstruction != systemInstruction) {
                     recreateConversationLocked(systemInstruction)
                 }
@@ -80,58 +92,105 @@ class LocalLiteRtEngine(private val context: Context) {
             releaseLocked()
             _status.value = LocalEngineStatus(isLoading = true, loadedModelName = file.name)
 
-            val preferredBackend = if (useGpu) Backend.GPU() else Backend.CPU()
             val cacheDir = File(context.cacheDir, "litert_cache").apply { mkdirs() }.absolutePath
+            val candidates = buildBackendCascade(acceleratorMode, file.name)
+            val startMs = System.currentTimeMillis()
 
-            val initResult = runCatching {
-                val cfg = EngineConfig(
-                    modelPath = modelPath,
-                    backend = preferredBackend,
-                    cacheDir = cacheDir
-                )
-                val newEngine = Engine(cfg)
-                newEngine.initialize()
-                newEngine to if (useGpu) "GPU" else "CPU"
-            }.recoverCatching { gpuError ->
-                if (!useGpu) throw gpuError
-                // Automatic safe fallback to CPU if Pixel 4a / LineageOS lacks OpenCL support
-                val cpuCfg = EngineConfig(
-                    modelPath = modelPath,
-                    backend = Backend.CPU(),
-                    cacheDir = cacheDir
-                )
-                val cpuEngine = Engine(cpuCfg)
-                cpuEngine.initialize()
-                cpuEngine to "CPU (fallback)"
+            var initializedEngine: Engine? = null
+            var chosenLabel = "CPU"
+            var lastFailure: Throwable? = null
+
+            for ((index, candidate) in candidates.withIndex()) {
+                val attempt = runCatching {
+                    val cfg = EngineConfig(
+                        modelPath = modelPath,
+                        backend = candidate.createBackend(),
+                        cacheDir = cacheDir
+                    )
+                    val candidateEngine = Engine(cfg)
+                    candidateEngine.initialize()
+                    candidateEngine
+                }
+                if (attempt.isSuccess) {
+                    initializedEngine = attempt.getOrNull()
+                    chosenLabel = if (index == 0) candidate.label else "${candidate.label} (fallback)"
+                    break
+                } else {
+                    lastFailure = attempt.exceptionOrNull()
+                }
             }
 
-            initResult.fold(
-                onSuccess = { (readyEngine, backendLabel) ->
-                    engine = readyEngine
-                    loadedModelPath = modelPath
-                    loadedWithGpu = useGpu
-                    recreateConversationLocked(systemInstruction)
-                    _status.value = LocalEngineStatus(
-                        isLoaded = true,
-                        isLoading = false,
-                        loadedModelName = file.name,
-                        activeBackend = backendLabel
-                    )
-                    Result.success(Unit)
-                },
-                onFailure = { err ->
-                    engine = null
-                    conversation = null
-                    loadedModelPath = null
-                    _status.value = LocalEngineStatus(
-                        isLoaded = false,
-                        isLoading = false,
-                        error = err.message ?: "Failed to load offline model"
-                    )
-                    Result.failure(err)
-                }
-            )
+            val readyEngine = initializedEngine
+            if (readyEngine != null) {
+                engine = readyEngine
+                loadedModelPath = modelPath
+                loadedAccelMode = acceleratorMode
+                recreateConversationLocked(systemInstruction)
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                _status.value = LocalEngineStatus(
+                    isLoaded = true,
+                    isLoading = false,
+                    loadedModelName = file.name,
+                    activeBackend = chosenLabel,
+                    loadTimeMs = elapsed
+                )
+                Result.success(Unit)
+            } else {
+                engine = null
+                conversation = null
+                loadedModelPath = null
+                loadedAccelMode = null
+                val err = lastFailure ?: IllegalStateException("No se pudo inicializar el motor offline")
+                _status.value = LocalEngineStatus(
+                    isLoaded = false,
+                    isLoading = false,
+                    error = err.message ?: "Error al cargar el modelo offline"
+                )
+                Result.failure(err)
+            }
         }
+    }
+
+    private fun buildBackendCascade(mode: AcceleratorMode, modelFileName: String): List<BackendCandidate> {
+        val list = mutableListOf<BackendCandidate>()
+        val npuDispatchDir = HardwareProfiler.prepareIsolatedNpuDispatchDir(context, hardwareProfile)
+        val npuLabel = when (hardwareProfile.npuVendor) {
+            NpuVendor.GOOGLE_TENSOR -> "NPU (Tensor)"
+            NpuVendor.QUALCOMM_HTP -> "NPU (Hexagon)"
+            NpuVendor.NONE -> "NPU"
+        }
+        val lowerName = modelFileName.lowercase()
+        val looksNpuModel = lowerName.contains("npu") || lowerName.contains("tensor") || lowerName.contains("qualcomm")
+        val looksGpuOnlyModel = lowerName.contains("-gpu.")
+
+        when (mode) {
+            AcceleratorMode.AUTO -> {
+                if (npuDispatchDir != null && (looksNpuModel || !looksGpuOnlyModel)) {
+                    list.add(BackendCandidate(npuLabel) { Backend.NPU(npuDispatchDir) })
+                }
+                if (hardwareProfile.hasOpenClGpu || looksGpuOnlyModel) {
+                    list.add(BackendCandidate("GPU (OpenCL)") { Backend.GPU() })
+                }
+                list.add(BackendCandidate("CPU (${hardwareProfile.cpuCores} hilos)") { Backend.CPU() })
+            }
+            AcceleratorMode.NPU -> {
+                if (npuDispatchDir != null) {
+                    list.add(BackendCandidate(npuLabel) { Backend.NPU(npuDispatchDir) })
+                }
+                if (hardwareProfile.hasOpenClGpu) {
+                    list.add(BackendCandidate("GPU (OpenCL)") { Backend.GPU() })
+                }
+                list.add(BackendCandidate("CPU") { Backend.CPU() })
+            }
+            AcceleratorMode.GPU -> {
+                list.add(BackendCandidate("GPU (OpenCL)") { Backend.GPU() })
+                list.add(BackendCandidate("CPU") { Backend.CPU() })
+            }
+            AcceleratorMode.CPU -> {
+                list.add(BackendCandidate("CPU (${hardwareProfile.cpuCores} hilos)") { Backend.CPU() })
+            }
+        }
+        return list
     }
 
     private fun recreateConversationLocked(systemInstruction: String) {
@@ -153,19 +212,19 @@ class LocalLiteRtEngine(private val context: Context) {
 
     suspend fun generateStreaming(
         modelPath: String,
-        useGpu: Boolean,
+        acceleratorMode: AcceleratorMode,
         systemInstruction: String,
         prompt: String,
         onToken: (String) -> Unit
     ): Result<String> = withContext(dispatcher) {
-        val loadRes = ensureLoaded(modelPath, useGpu, systemInstruction)
+        val loadRes = ensureLoaded(modelPath, acceleratorMode, systemInstruction)
         if (loadRes.isFailure) {
             return@withContext Result.failure(loadRes.exceptionOrNull()!!)
         }
 
         mutex.withLock {
             val conv = conversation
-                ?: return@withLock Result.failure(IllegalStateException("Offline conversation not initialized"))
+                ?: return@withLock Result.failure(IllegalStateException("Conversación offline no inicializada"))
 
             _status.update { it.copy(isGenerating = true, error = null) }
             val fullReply = StringBuilder()
@@ -220,17 +279,12 @@ class LocalLiteRtEngine(private val context: Context) {
         runCatching { engine?.close() }
         engine = null
         loadedModelPath = null
+        loadedAccelMode = null
         lastSystemInstruction = ""
         _status.value = LocalEngineStatus()
     }
 
     fun shutdown() {
-        scope.launchSafeShutdown()
-    }
-
-    private fun CoroutineScope.launchSafeShutdown() {
-        val job = kotlinx.coroutines.GlobalScope
-        // Run cleanup on the owning single-thread executor before shutting it down
         executor.execute {
             runCatching { conversation?.cancelProcess() }
             runCatching { conversation?.close() }

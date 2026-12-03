@@ -304,7 +304,12 @@ class AssistantCoordinator(
                     saveAssistantReply(hint, engine = "system", savedMemories = explicitSaved)
                     return@launch
                 }
-                runLocalOffline(text, hadImage = imageFile != null, explicitSavedMemories = explicitSaved)
+                runLocalOffline(
+                    text = text,
+                    hadImage = imageFile != null,
+                    hasInternet = hasInternet,
+                    explicitSavedMemories = explicitSaved
+                )
             }
         }
     }
@@ -396,6 +401,7 @@ class AssistantCoordinator(
             val assistantMsgId = saveAssistantReply(
                 reply = reply,
                 engine = "gemini",
+                hasInternet = true,
                 savedMemories = explicitSavedMemories
             )
 
@@ -417,6 +423,7 @@ class AssistantCoordinator(
     private suspend fun runLocalOffline(
         text: String,
         hadImage: Boolean,
+        hasInternet: Boolean,
         explicitSavedMemories: List<String>
     ) {
         val config = prefs.config.value
@@ -447,7 +454,7 @@ class AssistantCoordinator(
         val result = try {
             localEngine.generateStreaming(
                 modelPath = config.localModelPath,
-                useGpu = config.localUseGpu,
+                acceleratorMode = config.acceleratorMode,
                 systemInstruction = systemPrompt,
                 prompt = effectivePrompt,
                 onToken = { piece ->
@@ -463,7 +470,12 @@ class AssistantCoordinator(
             onSuccess = { full ->
                 val cleaned = cleanThinkingTags(full).ifBlank { "(sin respuesta)" }
                 prefs.update { it.copy(pendingOfflineSync = true) }
-                saveAssistantReply(cleaned, engine = "local", savedMemories = explicitSavedMemories)
+                saveAssistantReply(
+                    reply = cleaned,
+                    engine = "local",
+                    hasInternet = hasInternet,
+                    savedMemories = explicitSavedMemories
+                )
             },
             onFailure = { err ->
                 _state.update {
@@ -480,6 +492,7 @@ class AssistantCoordinator(
     private suspend fun saveAssistantReply(
         reply: String,
         engine: String,
+        hasInternet: Boolean = false,
         savedMemories: List<String> = emptyList(),
         learnedKnowledge: List<String> = emptyList()
     ): Long {
@@ -496,7 +509,12 @@ class AssistantCoordinator(
 
         val cfg = prefs.config.value
         if (cfg.autoSpeakReplies && engine != "system") {
-            voiceController.speak(reply, cfg.voiceLanguage)
+            voiceController.speak(
+                text = reply,
+                config = cfg,
+                hasInternet = hasInternet,
+                forceLocal = engine == "local" && !hasInternet
+            )
         }
         return insertedId
     }

@@ -170,8 +170,114 @@ class GeminiInteractionsClient {
         }
     }
 
-    private fun openConnection(apiKey: String, streaming: Boolean): HttpURLConnection =
-        (URL(ENDPOINT_V1).openConnection() as HttpURLConnection).apply {
+    /**
+     * Synthesizes expressive natural human speech using Gemini 3.8 TTS
+     * (`gemini-3.8-flash-lite-tts` or `gemini-3.8-flash-tts`) via Interactions API v1beta.
+     * Returns raw WAV (audio/wav, 24 kHz mono 16-bit PCM with RIFF header) bytes.
+     */
+    suspend fun synthesizeSpeech(
+        apiKey: String,
+        model: String,
+        text: String,
+        voice: String,
+        style: String = "natural, warm, friendly conversational assistant"
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val conn = openConnection(apiKey, streaming = false, endpoint = ENDPOINT_V1BETA).apply {
+            readTimeout = 30_000
+        }
+        try {
+            val contentItem = JSONObject().apply {
+                put("type", "text")
+                put("text", text)
+                if (style.isNotBlank()) {
+                    put(
+                        "annotations",
+                        JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("type", "speech_metadata")
+                                put("style", style)
+                            })
+                        }
+                    )
+                }
+            }
+
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("store", false)
+                put(
+                    "input",
+                    JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("type", "user_input")
+                            put("content", JSONArray().apply { put(contentItem) })
+                        })
+                    }
+                )
+                put("response_format", JSONObject().apply { put("type", "audio") })
+                put(
+                    "generation_config",
+                    JSONObject().apply {
+                        put(
+                            "speech_config",
+                            JSONArray().apply {
+                                put(JSONObject().apply { put("voice", voice) })
+                            }
+                        )
+                    }
+                )
+            }
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val statusCode = conn.responseCode
+            if (statusCode !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull().orEmpty()
+                return@withContext Result.failure(IllegalStateException(parseApiError(statusCode, errBody)))
+            }
+
+            val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val audioBytes = extractOutputAudioFromSteps(responseBody)
+                ?: return@withContext Result.failure(IllegalStateException("Gemini TTS no devolvió audio"))
+            Result.success(audioBytes)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun extractOutputAudioFromSteps(rawJson: String): ByteArray? {
+        val obj = JSONObject(rawJson)
+        val steps = obj.optJSONArray("steps") ?: return null
+        var lastAudioB64: String? = null
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: continue
+            if (step.optString("type") == "model_output") {
+                val content = step.optJSONArray("content") ?: continue
+                for (j in 0 until content.length()) {
+                    val part = content.optJSONObject(j) ?: continue
+                    if (part.optString("type") == "audio") {
+                        val b64 = part.optString("data", "")
+                        if (b64.isNotBlank()) lastAudioB64 = b64
+                    }
+                }
+            }
+        }
+        return lastAudioB64?.let { Base64.decode(it, Base64.DEFAULT) }
+    }
+
+    private fun openConnection(
+        apiKey: String,
+        streaming: Boolean,
+        endpoint: String = ENDPOINT_V1
+    ): HttpURLConnection =
+        (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             doInput = true
@@ -321,5 +427,6 @@ class GeminiInteractionsClient {
 
     private companion object {
         const val ENDPOINT_V1 = "https://generativelanguage.googleapis.com/v1/interactions"
+        const val ENDPOINT_V1BETA = "https://generativelanguage.googleapis.com/v1beta/interactions"
     }
 }

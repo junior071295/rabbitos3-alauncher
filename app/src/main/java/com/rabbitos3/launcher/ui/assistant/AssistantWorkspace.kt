@@ -106,7 +106,7 @@ fun AssistantWorkspace(
     val mood = when {
         voiceState.isListening -> CompanionMood.LISTENING
         uiState.isThinking || localStatus.isLoading -> CompanionMood.THINKING
-        voiceState.isSpeaking -> CompanionMood.SPEAKING
+        voiceState.isSpeaking || voiceState.isSynthesizingNeural -> CompanionMood.SPEAKING
         else -> CompanionMood.IDLE
     }
 
@@ -116,16 +116,22 @@ fun AssistantWorkspace(
         voiceState.isListening -> "Escuchando... toca o suelta para enviar"
         localStatus.isLoading -> "Cargando modelo local (${localStatus.loadedModelName ?: "LiteRT"})..."
         uiState.isThinking -> if (uiState.streamingEngine == "local") {
-            "Pensando en local · sin internet"
+            "Pensando en local (${localStatus.activeBackend}) · sin internet"
         } else {
             "Pensando e investigando con ${config.geminiModel}..."
         }
-        voiceState.isSpeaking -> "Hablando · toca detener para silenciar"
+        voiceState.isSynthesizingNeural -> "Generando voz natural (${voiceState.activeVoiceEngine})..."
+        voiceState.isSpeaking -> if (voiceState.activeVoiceEngine.isNotBlank()) {
+            "Hablando · ${voiceState.activeVoiceEngine}"
+        } else {
+            "Hablando · toca detener para silenciar"
+        }
         learningState.isActive && !learningState.statusText.isNullOrBlank() -> learningState.statusText
         isLocalOfflineMode -> {
             val localName = File(config.localModelPath).name.takeIf { config.localModelPath.isNotBlank() }
                 ?: "sin modelo local"
-            "Offline · $localName · ${uiState.knowledge.size} fichas"
+            val accelSuffix = if (localStatus.isLoaded) " · ${localStatus.activeBackend}" else ""
+            "Offline · $localName$accelSuffix · ${uiState.knowledge.size} fichas"
         }
         !learningState.lastSummary.isNullOrBlank() ->
             "Aprendió ${learningState.lastSummary} · $openTasksCount ideas/metas"

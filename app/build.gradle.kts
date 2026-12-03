@@ -12,11 +12,23 @@ android {
         applicationId = "com.rabbitos3.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.2.0"
+        versionCode = 5
+        versionName = "2.3.0"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        create("justinRelease") {
+            storeFile = file(System.getenv("JUSTIN_KEYSTORE_FILE") ?: "justin-signing.jks")
+            storePassword = System.getenv("JUSTIN_KEYSTORE_PASS") ?: "justin-launcher-v2"
+            keyAlias = System.getenv("JUSTIN_KEY_ALIAS") ?: "justin"
+            keyPassword = System.getenv("JUSTIN_KEY_PASS") ?: "justin-launcher-v2"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
@@ -24,7 +36,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("justinRelease")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -32,6 +44,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("justinRelease")
         }
     }
 
@@ -46,6 +59,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Required so LiteRT-LM Backend.NPU can read extracted vendor dispatch .so files from nativeLibraryDir
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -64,8 +81,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Google LiteRT-LM: On-device offline LLM runtime for Android
+    // Google LiteRT-LM: On-device offline LLM runtime + NPU vendor dispatch runtimes (Tensor & Qualcomm)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)

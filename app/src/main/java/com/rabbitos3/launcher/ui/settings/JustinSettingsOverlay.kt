@@ -34,18 +34,23 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material.icons.rounded.Wifi
@@ -70,10 +75,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rabbitos3.launcher.BuildConfig
+import com.rabbitos3.launcher.ai.HardwareProfile
 import com.rabbitos3.launcher.ai.LocalEngineStatus
+import com.rabbitos3.launcher.ai.LocalVoiceInfo
 import com.rabbitos3.launcher.ai.ModelDownloadManager
 import com.rabbitos3.launcher.ai.ModelDownloadState
 import com.rabbitos3.launcher.ai.OfflineModelPreset
+import com.rabbitos3.launcher.ai.VoiceState
+import com.rabbitos3.launcher.data.AcceleratorMode
 import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.DeviceSnapshot
 import com.rabbitos3.launcher.data.LauncherConfig
@@ -101,6 +110,9 @@ fun JustinSettingsOverlay(
     activity: Activity,
     snapshot: DeviceSnapshot,
     config: LauncherConfig,
+    hardwareProfile: HardwareProfile,
+    voiceState: VoiceState,
+    availableLocalVoices: List<LocalVoiceInfo>,
     localStatus: LocalEngineStatus,
     downloadState: ModelDownloadState,
     installedModels: List<File>,
@@ -118,6 +130,8 @@ fun JustinSettingsOverlay(
     onDeleteLocalModel: (File) -> Unit,
     onPreloadLocalModel: () -> Unit,
     onUnloadLocalModel: () -> Unit,
+    onPreviewVoice: (forceLocal: Boolean) -> Unit,
+    onStopVoicePreview: () -> Unit,
     onClearChatHistory: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -494,8 +508,9 @@ fun JustinSettingsOverlay(
                 }
 
                 // ── IA OFFLINE LOCAL (LITERT-LM) ──
-                ExpressiveSectionHeader("IA Offline local (LiteRT-LM)")
+                ExpressiveSectionHeader("IA Offline y aceleración por hardware")
                 ExpressiveCard {
+                    // Hardware Auto-Profiler diagnostics card
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -505,21 +520,56 @@ fun JustinSettingsOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.Memory,
                                 contentDescription = null,
-                                tint = if (localStatus.isLoaded) cs.tertiary else cs.onSurfaceVariant,
+                                tint = if (localStatus.isLoaded) cs.tertiary else cs.primary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = when {
-                                    localStatus.isLoading -> "Cargando modelo en RAM..."
-                                    localStatus.isLoaded -> "Cargado · ${localStatus.activeBackend}"
-                                    config.localModelPath.isNotBlank() && File(config.localModelPath).exists() -> "Listo en disco (RAM libre)"
-                                    else -> "Sin modelo offline descargado"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (localStatus.isLoaded) cs.tertiary else cs.onSurface
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        localStatus.isLoading -> "Cargando modelo en RAM..."
+                                        localStatus.isLoaded -> "Activo · ${localStatus.activeBackend}" +
+                                            if (localStatus.loadTimeMs > 0L) " (${String.format(Locale.US, "%.1fs", localStatus.loadTimeMs / 1000f)})" else ""
+                                        config.localModelPath.isNotBlank() && File(config.localModelPath).exists() -> "Listo en disco (RAM libre)"
+                                        else -> "Sin modelo offline descargado"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (localStatus.isLoaded) cs.tertiary else cs.onSurface
+                                )
+                                Text(
+                                    text = "${hardwareProfile.socModel} · ${String.format(Locale.US, "%.1f", hardwareProfile.totalRamGb)} GB RAM · ${hardwareProfile.cpuCores} núcleos",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            HardwareBadgePill(
+                                text = if (hardwareProfile.canAttemptNpu) hardwareProfile.npuVendor.displayName else "NPU: No soportada",
+                                active = hardwareProfile.canAttemptNpu
+                            )
+                            HardwareBadgePill(
+                                text = if (hardwareProfile.hasOpenClGpu) "GPU OpenCL" else "GPU: Sin OpenCL",
+                                active = hardwareProfile.hasOpenClGpu
+                            )
+                            HardwareBadgePill(
+                                text = hardwareProfile.modelTier.label,
+                                active = true
                             )
                         }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = hardwareProfile.recommendationSummary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
+                        )
 
                         if (localStatus.error != null) {
                             Spacer(Modifier.height(6.dp))
@@ -591,6 +641,71 @@ fun JustinSettingsOverlay(
 
                     ExpressiveDivider()
 
+                    // Adaptive Hardware Accelerator selector (AUTO / NPU / GPU / CPU)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "Acelerador de IA local",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "AUTO usa la mejor cascada para tu equipo: ${hardwareProfile.bestAcceleratorLabel}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AcceleratorMode.entries.forEach { accel ->
+                                val selected = config.acceleratorMode == accel
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(acceleratorMode = accel) }
+                                    }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = accel.label.uppercase(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) cs.onPrimary else cs.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ExpressiveDivider()
+
+                    ExpressiveToggleRow(
+                        title = "Precarga inteligente offline",
+                        subtitle = "Mantiene el modelo local caliente en RAM al perder red o usar modo OFFLINE",
+                        checked = config.autoPreloadLocalModel,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(autoPreloadLocalModel = enabled) }
+                        },
+                        icon = Icons.Rounded.Speed
+                    )
+
+                    ExpressiveDivider()
+
                     if (installedModels.isNotEmpty()) {
                         Column(
                             modifier = Modifier
@@ -650,11 +765,19 @@ fun JustinSettingsOverlay(
                         ExpressiveDivider()
                     }
 
-                    ModelDownloadManager.PRESETS.forEach { preset ->
+                    val adaptedPresets = remember(hardwareProfile) {
+                        ModelDownloadManager.presetsForHardware(hardwareProfile)
+                    }
+                    adaptedPresets.forEach { preset ->
                         val alreadyExists = installedModels.any { it.name == preset.fileName }
+                        val isRecommended = preset.id == hardwareProfile.recommendedPresetId
+                        val titlePrefix = if (isRecommended) "★ " else ""
                         ExpressiveActionRow(
-                            title = "Descargar ${preset.name}",
-                            subtitle = "${preset.sizeLabel} · ${preset.description}",
+                            title = "$titlePrefix${preset.name}",
+                            subtitle = buildString {
+                                if (isRecommended) append("RECOMENDADO · ")
+                                append("${preset.sizeLabel} · ${preset.hardwareBadge} · ${preset.description}")
+                            },
                             trailingText = if (alreadyExists) "LISTO" else "BAJAR",
                             trailingAccent = !alreadyExists,
                             icon = Icons.Rounded.CloudDownload,
@@ -680,7 +803,7 @@ fun JustinSettingsOverlay(
                     ExpressiveDivider()
                     ExpressiveActionRow(
                         title = "Token Hugging Face (opcional)",
-                        subtitle = if (config.hfToken.isNotBlank()) "Guardado (para modelos Gemma privados)" else "Solo necesario para repos privados",
+                        subtitle = if (config.hfToken.isNotBlank()) "Guardado (para repos privados)" else "Solo necesario para modelos privados",
                         trailingText = if (config.hfToken.isNotBlank()) "LISTO" else null,
                         icon = Icons.Rounded.Key,
                         onClick = {
@@ -688,25 +811,14 @@ fun JustinSettingsOverlay(
                             showHfTokenDialog = true
                         }
                     )
-                    ExpressiveDivider()
-                    ExpressiveToggleRow(
-                        title = "Aceleración GPU (OpenCL)",
-                        subtitle = "Cambia automáticamente a CPU si Pixel 4a no soporta OpenCL",
-                        checked = config.localUseGpu,
-                        onCheckedChange = { enabled ->
-                            tick()
-                            onUpdateConfig { it.copy(localUseGpu = enabled) }
-                        },
-                        icon = Icons.Rounded.Memory
-                    )
                 }
 
-                // ── VOZ Y CONTROLES ──
-                ExpressiveSectionHeader("Voz y controles físicos")
+                // ── VOZ Y CONTROLES FÍSICOS ──
+                ExpressiveSectionHeader("Voces de Justin y controles físicos")
                 ExpressiveCard {
                     ExpressiveToggleRow(
                         title = "Leer respuestas en voz alta",
-                        subtitle = "Usa TTS de Android (funciona 100% offline)",
+                        subtitle = "Justin habla sus respuestas con voz natural o local offline",
                         checked = config.autoSpeakReplies,
                         onCheckedChange = { enabled ->
                             tick()
@@ -714,6 +826,310 @@ fun JustinSettingsOverlay(
                         },
                         icon = Icons.Rounded.RecordVoiceOver
                     )
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Voz Neural Gemini 3.8 (online)",
+                        subtitle = "Voces humanas ultra-naturales al estar online · cambia sola a voz local si estás offline",
+                        checked = config.useGeminiNeuralTts,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(useGeminiNeuralTts = enabled) }
+                        },
+                        icon = Icons.Rounded.GraphicEq
+                    )
+
+                    if (config.useGeminiNeuralTts) {
+                        ExpressiveDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Voces naturales Gemini 3.8",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onSurface
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (voiceState.isSpeaking || voiceState.isSynthesizingNeural) {
+                                        cs.errorContainer
+                                    } else {
+                                        cs.primaryContainer
+                                    },
+                                    onClick = {
+                                        tick()
+                                        if (voiceState.isSpeaking || voiceState.isSynthesizingNeural) {
+                                            onStopVoicePreview()
+                                        } else {
+                                            onPreviewVoice(false)
+                                        }
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (voiceState.isSpeaking || voiceState.isSynthesizingNeural) {
+                                                Icons.Rounded.Stop
+                                            } else {
+                                                Icons.Rounded.PlayArrow
+                                            },
+                                            contentDescription = null,
+                                            tint = if (voiceState.isSpeaking || voiceState.isSynthesizingNeural) {
+                                                cs.onErrorContainer
+                                            } else {
+                                                cs.onPrimaryContainer
+                                            },
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = when {
+                                                voiceState.isSynthesizingNeural -> "Generando..."
+                                                voiceState.isSpeaking -> "Detener"
+                                                else -> "Probar voz"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (voiceState.isSpeaking || voiceState.isSynthesizingNeural) {
+                                                cs.onErrorContainer
+                                            } else {
+                                                cs.onPrimaryContainer
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (config.geminiApiKey.isBlank()) {
+                                    "Agrega tu Gemini API Key arriba para escuchar estas voces."
+                                } else {
+                                    val chosen = LauncherConfig.voiceOptionFor(config.geminiTtsVoice)
+                                    "Activa: ${chosen.label} (${chosen.tagline})"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 12.sp,
+                                color = cs.onSurfaceVariant
+                            )
+
+                            Spacer(Modifier.height(10.dp))
+                            // TTS Model tier toggle (Flash-Lite vs Flash Studio)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LauncherConfig.AVAILABLE_GEMINI_TTS_MODELS.forEach { (modelId, label) ->
+                                    val selected = config.geminiTtsModel == modelId
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = CircleShape,
+                                        color = if (selected) cs.secondaryContainer else cs.surfaceContainerHigh,
+                                        onClick = {
+                                            tick()
+                                            onUpdateConfig { it.copy(geminiTtsModel = modelId) }
+                                        }
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LauncherConfig.GEMINI_VOICES.forEach { voice ->
+                                    val selected = config.geminiTtsVoice.equals(voice.id, ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                                        onClick = {
+                                            tick()
+                                            onUpdateConfig { it.copy(geminiTtsVoice = voice.id) }
+                                        }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = voice.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (selected) cs.onPrimary else cs.onSurface
+                                            )
+                                            Text(
+                                                text = voice.tagline,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = if (selected) cs.onPrimary.copy(alpha = 0.82f) else cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ExpressiveDivider()
+
+                    // Local Android Offline Voices section
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Voz offline local (Android TTS)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onSurface
+                                )
+                                Text(
+                                    text = "Se usa automáticamente sin internet (${availableLocalVoices.size} voces detectadas)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 12.sp,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = cs.surfaceContainerHigh,
+                                onClick = {
+                                    tick()
+                                    if (voiceState.isSpeaking) onStopVoicePreview()
+                                    else onPreviewVoice(true)
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (voiceState.isSpeaking) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Probar",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = cs.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val isAutoLocal = config.localTtsVoiceName.isBlank()
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isAutoLocal) cs.tertiary else cs.surfaceContainerHigh,
+                                onClick = {
+                                    tick()
+                                    onUpdateConfig { it.copy(localTtsVoiceName = "") }
+                                }
+                            ) {
+                                Text(
+                                    text = "Auto (mejor local)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isAutoLocal) cs.onTertiary else cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+
+                            availableLocalVoices.take(10).forEach { localVoice ->
+                                val selected = config.localTtsVoiceName == localVoice.name
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (selected) cs.tertiary else cs.surfaceContainerHigh,
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(localTtsVoiceName = localVoice.name) }
+                                    }
+                                ) {
+                                    Text(
+                                        text = localVoice.displayLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) cs.onTertiary else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    ExpressiveDivider()
+
+                    var speechRateSlider by remember(config.ttsSpeechRate) { mutableFloatStateOf(config.ttsSpeechRate) }
+                    ExpressiveSliderRow(
+                        title = "Velocidad de voz",
+                        valueLabel = String.format(Locale.US, "%.2fx", speechRateSlider),
+                        value = speechRateSlider,
+                        valueRange = 0.75f..1.40f,
+                        onValueChange = { next ->
+                            speechRateSlider = next
+                            onUpdateConfig { it.copy(ttsSpeechRate = next) }
+                        },
+                        icon = Icons.Rounded.Speed
+                    )
+
+                    ExpressiveDivider()
+
+                    var speechPitchSlider by remember(config.ttsPitch) { mutableFloatStateOf(config.ttsPitch) }
+                    ExpressiveSliderRow(
+                        title = "Tono (voz offline)",
+                        valueLabel = String.format(Locale.US, "%.2f", speechPitchSlider),
+                        value = speechPitchSlider,
+                        valueRange = 0.80f..1.25f,
+                        onValueChange = { next ->
+                            speechPitchSlider = next
+                            onUpdateConfig { it.copy(ttsPitch = next) }
+                        },
+                        icon = Icons.Rounded.Tune
+                    )
+
+                    ExpressiveDivider()
+
+                    ExpressiveActionRow(
+                        title = "Paquetes de voz offline de Android",
+                        subtitle = "Instala voces HD offline adicionales (Google Speech / Sherpa / RHVoice)",
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        onClick = {
+                            tick()
+                            systemController.openTtsSettings(activity)
+                        }
+                    )
+
                     ExpressiveDivider()
                     ExpressiveToggleRow(
                         title = "Volumen Abajo = Push-to-Talk",
@@ -728,7 +1144,7 @@ fun JustinSettingsOverlay(
                     ExpressiveDivider()
                     ExpressiveToggleRow(
                         title = "Agitar para Ajustes",
-                        subtitle = "Agita tu Pixel 4a para abrir o cerrar este menú",
+                        subtitle = "Agita el equipo para abrir o cerrar este menú",
                         checked = config.shakeForSettings,
                         onCheckedChange = { enabled ->
                             tick()
@@ -1240,6 +1656,23 @@ fun JustinSettingsOverlay(
                     onClick = { showClearChatConfirm = false }
                 )
             }
+        )
+    }
+}
+
+@Composable
+private fun HardwareBadgePill(text: String, active: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = if (active) cs.tertiaryContainer else cs.surfaceContainerHigh
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) cs.onTertiaryContainer else cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
 }
