@@ -201,7 +201,7 @@ class VoiceController(
     }
 
     private fun cleanForSpeech(raw: String): String =
-        raw.replace(Regex("\\[MEMORY:[^\\]]+\\]", RegexOption.IGNORE_CASE), "")
+        raw.replace(Regex("\\[(?:MEMORY|KNOWLEDGE):[^\\]]+\\]", RegexOption.IGNORE_CASE), "")
             .replace(Regex("```[\\s\\S]*?```"), " ")
             .replace(Regex("[*_`#>]"), "")
             .replace(Regex("\\s+"), " ")

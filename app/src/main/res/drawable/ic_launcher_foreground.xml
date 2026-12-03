@@ -4,15 +4,17 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist Rabbit r1 / OS3 geometric silhouette -->
-    <path
-        android:fillColor="#0A0A0A"
-        android:pathData="M37,28 C37,24 41,24 42,28 L46,44 L62,44 L66,28 C67,24 71,24 71,28 L68,46 C73,49 76,55 76,62 C76,73 66,80 54,80 C42,80 32,73 32,62 C32,55 35,49 40,46 Z" />
-    <!-- Minimalist LED eye dots -->
+    <!-- Material 3 Expressive organic soft squircle / petal badge -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M46,60 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+        android:fillAlpha="0.16"
+        android:pathData="M54,22 C63,22 67,26 74,30 C81,34 86,41 86,54 C86,67 81,74 74,78 C67,82 63,86 54,86 C45,86 41,82 34,78 C27,74 22,67 22,54 C22,41 27,34 34,30 C41,26 45,22 54,22 Z" />
+    <!-- Expressive stylized J + spark dot for Justin -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M62,60 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+        android:pathData="M61,36 C63.8,36 66,38.2 66,41 L66,61 C66,70.4 59.3,76 50.5,76 C44.2,76 39.5,72.8 37.6,68.2 C36.5,65.7 37.8,62.8 40.3,61.8 C42.8,60.8 45.6,62 46.6,64.5 C47.3,66.2 48.6,67.2 50.6,67.2 C54.1,67.2 56.2,64.9 56.2,60.8 L56.2,41 C56.2,38.2 58.3,36 61,36 Z" />
+    <!-- Friendly AI spark dot -->
+    <path
+        android:fillColor="#7CF6FF"
+        android:pathData="M43,43 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
 </vector>

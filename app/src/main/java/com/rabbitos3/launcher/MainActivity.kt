@@ -21,6 +21,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,11 +63,12 @@ import com.rabbitos3.launcher.data.LocalMemoryDb
 import com.rabbitos3.launcher.data.SystemController
 import com.rabbitos3.launcher.sensor.ShakeDetector
 import com.rabbitos3.launcher.ui.assistant.AssistantWorkspace
-import com.rabbitos3.launcher.ui.components.RabbitStatusBar
+import com.rabbitos3.launcher.ui.components.JustinStatusBar
+import com.rabbitos3.launcher.ui.components.safeTopAndCutoutPadding
 import com.rabbitos3.launcher.ui.memory.MemoryVaultOverlay
-import com.rabbitos3.launcher.ui.settings.RabbitSettingsOverlay
-import com.rabbitos3.launcher.ui.theme.RabbitColors
-import com.rabbitos3.launcher.ui.theme.RabbitOS3Theme
+import com.rabbitos3.launcher.ui.settings.JustinSettingsOverlay
+import com.rabbitos3.launcher.ui.theme.JustinTheme
+import com.rabbitos3.launcher.ui.theme.isEffectiveDarkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,7 +133,7 @@ class MainActivity : ComponentActivity() {
                     res.onSuccess { file ->
                         launcherPrefs.update { it.copy(localModelPath = file.absolutePath) }
                         refreshInstalledModels()
-                        Toast.makeText(this@MainActivity, "Imported ${file.name}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "Importado ${file.name}", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -171,7 +175,6 @@ class MainActivity : ComponentActivity() {
 
         refreshSnapshot()
         refreshInstalledModels()
-        applyWindowBehavior(launcherPrefs.config.value, snapshotState.value)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -180,33 +183,39 @@ class MainActivity : ComponentActivity() {
                     memoryVaultOpenState.value -> memoryVaultOpenState.value = false
                     voiceController.state.value.isListening -> voiceController.stopListening()
                     coordinator.state.value.isThinking -> coordinator.cancelGeneration()
-                    // Dedicated Home launcher: never exit
+                    // Dedicated Home launcher: absorb back press
                 }
             }
         })
 
         setContent {
-            RabbitOS3Theme {
-                val config by launcherPrefs.config.collectAsState()
-                val snapshot by snapshotState.collectAsState()
-                val settingsOpen by settingsOpenState.collectAsState()
-                val memoryOpen by memoryVaultOpenState.collectAsState()
-                val assistantState by coordinator.state.collectAsState()
-                val voiceState by voiceController.state.collectAsState()
-                val localStatus by localEngine.status.collectAsState()
-                val downloadState by modelDownloadManager.state.collectAsState()
-                val installedModels by installedModelsState.collectAsState()
-                val pendingVisionFile by pendingVisionFileState.collectAsState()
+            val config by launcherPrefs.config.collectAsState()
+            val snapshot by snapshotState.collectAsState()
+            val settingsOpen by settingsOpenState.collectAsState()
+            val memoryOpen by memoryVaultOpenState.collectAsState()
+            val assistantState by coordinator.state.collectAsState()
+            val voiceState by voiceController.state.collectAsState()
+            val localStatus by localEngine.status.collectAsState()
+            val downloadState by modelDownloadManager.state.collectAsState()
+            val installedModels by installedModelsState.collectAsState()
+            val pendingVisionFile by pendingVisionFileState.collectAsState()
 
+            val effectiveDark = isEffectiveDarkTheme(config.themeMode)
+
+            JustinTheme(
+                palette = config.themePalette,
+                mode = config.themeMode
+            ) {
+                val cs = MaterialTheme.colorScheme
                 val isLocalOfflineMode = computeIsLocalMode(config, snapshot.hasInternet)
                 val engineBadge = when (config.routingMode) {
-                    AiRoutingMode.LOCAL_ONLY -> "local"
+                    AiRoutingMode.LOCAL_ONLY -> "offline"
                     AiRoutingMode.CLOUD_ONLY -> "gemini"
-                    AiRoutingMode.AUTO -> if (isLocalOfflineMode) "local" else "gemini"
+                    AiRoutingMode.AUTO -> if (isLocalOfflineMode) "offline" else "gemini"
                 }
 
-                LaunchedEffect(config, snapshot.isCharging) {
-                    applyWindowBehavior(config, snapshot)
+                LaunchedEffect(config, snapshot.isCharging, effectiveDark) {
+                    applyWindowBehavior(config, snapshot, effectiveDark)
                     if (config.shakeForSettings) shakeDetector.start() else shakeDetector.stop()
                 }
 
@@ -221,7 +230,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(RabbitColors.Black)
+                        .background(cs.background)
                 ) {
                     Column(
                         modifier = Modifier
@@ -229,12 +238,12 @@ class MainActivity : ComponentActivity() {
                             .imePadding()
                     ) {
                         if (config.showStatusBar) {
-                            RabbitStatusBar(
+                            JustinStatusBar(
                                 snapshot = snapshot,
                                 engineBadgeText = engineBadge,
                                 isLocalOfflineMode = isLocalOfflineMode,
-                                isBusy = assistantState.isThinking || localStatus.isLoading || voiceState.isListening,
-                                memoryCount = assistantState.memories.size,
+                                isBusy = assistantState.isThinking || localStatus.isLoading || voiceState.isListening || assistantState.isDistillingKnowledge,
+                                totalKnowledgeCount = assistantState.memories.size + assistantState.knowledge.size,
                                 onCycleRoutingMode = {
                                     systemController.vibrateTick(config.hapticsEnabled)
                                     val next = when (config.routingMode) {
@@ -245,7 +254,7 @@ class MainActivity : ComponentActivity() {
                                     launcherPrefs.update { it.copy(routingMode = next) }
                                     Toast.makeText(
                                         this@MainActivity,
-                                        "Mode: ${next.label.uppercase()}",
+                                        "Modo: ${next.label.uppercase()}",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
@@ -266,6 +275,10 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .let { base ->
+                                    // Always respect Pixel 4a punch-hole cutout even when top status bar is hidden
+                                    if (!config.showStatusBar) base.safeTopAndCutoutPadding() else base
+                                }
                         ) {
                             AssistantWorkspace(
                                 uiState = assistantState,
@@ -297,7 +310,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
 
-                            // Hidden top swipe-down handle when status bar is hidden
                             if (!config.showStatusBar) {
                                 Box(
                                     modifier = Modifier
@@ -323,31 +335,51 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Memory & Gemini Context Vault Overlay
+                    // Justin Memory & Offline Knowledge Vault
                     AnimatedVisibility(
                         visible = memoryOpen,
-                        enter = fadeIn() + slideInVertically(initialOffsetY = { it / 10 }),
+                        enter = fadeIn() + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { it / 10 }
+                        ),
                         exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 10 })
                     ) {
                         MemoryVaultOverlay(
                             geminiContext = assistantState.geminiContext,
                             memories = assistantState.memories,
+                            knowledge = assistantState.knowledge,
+                            studyTopics = config.studyTopics,
+                            isDistillingKnowledge = assistantState.isDistillingKnowledge,
+                            isOnline = snapshot.hasInternet,
                             onSaveGeminiContext = { coordinator.updateGeminiContext(it) },
                             onAddMemory = { fact, cat -> coordinator.addManualMemory(fact, cat) },
                             onDeleteMemory = { coordinator.deleteMemory(it) },
+                            onDeleteKnowledge = { coordinator.deleteKnowledge(it) },
+                            onStudyTopicsNow = { topics, done ->
+                                coordinator.studyTopicsForOffline(topics, snapshot.hasInternet, done)
+                            },
                             onExportJson = { coordinator.exportMemoryJson() },
                             onImportRaw = { raw, done -> coordinator.importMemoryOrGeminiInfo(raw, done) },
                             onClose = { memoryVaultOpenState.value = false }
                         )
                     }
 
-                    // Coherent Rabbit r1 Settings Overlay
+                    // Justin Material 3 Expressive Settings Overlay
                     AnimatedVisibility(
                         visible = settingsOpen,
-                        enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 8 }),
-                        exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 8 })
+                        enter = fadeIn() + slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            initialOffsetY = { -it / 10 }
+                        ),
+                        exit = fadeOut() + slideOutVertically(targetOffsetY = { -it / 10 })
                     ) {
-                        RabbitSettingsOverlay(
+                        JustinSettingsOverlay(
                             activity = this@MainActivity,
                             snapshot = snapshot,
                             config = config,
@@ -355,6 +387,7 @@ class MainActivity : ComponentActivity() {
                             downloadState = downloadState,
                             installedModels = installedModels,
                             memoryCount = assistantState.memories.size,
+                            knowledgeCount = assistantState.knowledge.size,
                             systemController = systemController,
                             onUpdateConfig = { launcherPrefs.update(it) },
                             onRefreshSnapshot = { refreshSnapshot() },
@@ -408,7 +441,6 @@ class MainActivity : ComponentActivity() {
         refreshSnapshot()
         refreshInstalledModels()
         val cfg = launcherPrefs.config.value
-        applyWindowBehavior(cfg, snapshotState.value)
         if (cfg.shakeForSettings) shakeDetector.start()
     }
 
@@ -483,7 +515,7 @@ class MainActivity : ComponentActivity() {
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
             captureVisionLauncher.launch(uri)
         }.onFailure {
-            Toast.makeText(this, "Camera unavailable", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Cámara no disponible", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -493,7 +525,7 @@ class MainActivity : ComponentActivity() {
             res.onSuccess { file ->
                 launcherPrefs.update { it.copy(localModelPath = file.absolutePath) }
                 refreshInstalledModels()
-                Toast.makeText(this@MainActivity, "${preset.name} ready offline!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "${preset.name} listo offline", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -501,7 +533,6 @@ class MainActivity : ComponentActivity() {
     private fun refreshInstalledModels() {
         val models = modelDownloadManager.listInstalledModels()
         installedModelsState.value = models
-        // Auto-select first found .litertlm model (e.g. pushed via ADB) if none selected yet
         val currentPath = launcherPrefs.config.value.localModelPath
         if ((currentPath.isBlank() || !File(currentPath).exists()) && models.isNotEmpty()) {
             launcherPrefs.update { it.copy(localModelPath = models.first().absolutePath) }
@@ -519,11 +550,15 @@ class MainActivity : ComponentActivity() {
         snapshotState.value = systemController.captureSnapshot()
     }
 
-    private fun applyWindowBehavior(config: LauncherConfig, snapshot: DeviceSnapshot) {
+    private fun applyWindowBehavior(
+        config: LauncherConfig,
+        snapshot: DeviceSnapshot,
+        isDark: Boolean
+    ) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
 
         if (config.immersiveMode) {
             controller.systemBarsBehavior =

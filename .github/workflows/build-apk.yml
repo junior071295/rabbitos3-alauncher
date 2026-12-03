@@ -1,4 +1,4 @@
-name: Build rabbitOS 3 Launcher APK
+name: Build Justin Launcher APK
 
 on:
   push:
@@ -22,12 +22,12 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build optimized release APK (R8 shrunk + LiteRT-LM)
+      - name: Build optimized Justin release APK
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Upload rabbitOS3-launcher APK artifact
+      - name: Upload Justin APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rabbitOS3-launcher-apk
+          name: justin-launcher-apk
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30

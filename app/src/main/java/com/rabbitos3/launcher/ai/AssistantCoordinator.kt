@@ -2,6 +2,7 @@ package com.rabbitos3.launcher.ai
 
 import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.ChatMessage
+import com.rabbitos3.launcher.data.KnowledgeItem
 import com.rabbitos3.launcher.data.LauncherPrefs
 import com.rabbitos3.launcher.data.LocalMemoryDb
 import com.rabbitos3.launcher.data.MemoryItem
@@ -21,10 +22,12 @@ import java.io.File
 data class AssistantUiState(
     val messages: List<ChatMessage> = emptyList(),
     val memories: List<MemoryItem> = emptyList(),
+    val knowledge: List<KnowledgeItem> = emptyList(),
     val geminiContext: String = "",
     val isThinking: Boolean = false,
+    val isDistillingKnowledge: Boolean = false,
     val streamingReply: String = "",
-    val streamingEngine: String = "gemini", // "gemini" | "local"
+    val streamingEngine: String = "gemini",
     val errorBanner: String? = null
 )
 
@@ -50,11 +53,13 @@ class AssistantCoordinator(
         scope.launch(Dispatchers.IO) {
             val msgs = memoryDb.getRecentMessages(limit = 100)
             val mems = memoryDb.getAllMemories()
+            val knows = memoryDb.getAllKnowledge()
             val ctx = memoryDb.getGeminiContextProfile()
             _state.update {
                 it.copy(
                     messages = msgs,
                     memories = mems,
+                    knowledge = knows,
                     geminiContext = ctx
                 )
             }
@@ -66,7 +71,6 @@ class AssistantCoordinator(
             memoryDb.setGeminiContextProfile(text)
             val updated = memoryDb.getGeminiContextProfile()
             _state.update { it.copy(geminiContext = updated) }
-            // Reset cloud interaction & local conversation so updated Gemini context takes effect immediately
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = true) }
             localEngine.resetConversation(
                 memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
@@ -89,8 +93,94 @@ class AssistantCoordinator(
     fun deleteMemory(id: Long) {
         scope.launch(Dispatchers.IO) {
             memoryDb.deleteMemory(id)
-            val mems = memoryDb.getAllMemories()
-            _state.update { it.copy(memories = mems) }
+            _state.update { it.copy(memories = memoryDb.getAllMemories()) }
+        }
+    }
+
+    fun addManualKnowledge(topic: String, summary: String) {
+        scope.launch(Dispatchers.IO) {
+            if (memoryDb.addKnowledge(topic, summary, "manual") > 0L) {
+                _state.update { it.copy(knowledge = memoryDb.getAllKnowledge()) }
+            }
+        }
+    }
+
+    fun deleteKnowledge(id: Long) {
+        scope.launch(Dispatchers.IO) {
+            memoryDb.deleteKnowledge(id)
+            _state.update { it.copy(knowledge = memoryDb.getAllKnowledge()) }
+        }
+    }
+
+    /**
+     * Online-to-Offline Knowledge Distillation:
+     * While connected to Wi-Fi, asks Gemini (with Google Search grounding) to compile compact,
+     * up-to-date general knowledge cards on chosen topics and saves them into Justin's local
+     * SQLite knowledge base so LiteRT-LM Offline can use them without internet!
+     */
+    fun studyTopicsForOffline(topics: String, hasInternet: Boolean, onDone: (Int, String?) -> Unit) {
+        val cfg = prefs.config.value
+        if (!hasInternet) {
+            onDone(0, "Conéctate a Wi-Fi para que Justin aprenda conocimiento nuevo.")
+            return
+        }
+        if (cfg.geminiApiKey.isBlank()) {
+            onDone(0, "Configura tu Gemini API key en Ajustes primero.")
+            return
+        }
+        if (_state.value.isDistillingKnowledge) return
+
+        val topicList = topics.trim().ifBlank { cfg.studyTopics }
+        prefs.update { it.copy(studyTopics = topicList) }
+
+        scope.launch {
+            _state.update { it.copy(isDistillingKnowledge = true, errorBanner = null) }
+            val prompt = buildString {
+                appendLine("Generate 8 concise, high-density, up-to-date general knowledge facts/summaries in Spanish covering these topics:")
+                appendLine(topicList)
+                appendLine()
+                appendLine("Output ONLY lines in this exact format (no extra commentary):")
+                appendLine("[KNOWLEDGE: short topic | concise factual summary under 180 characters]")
+            }
+
+            val raw = StringBuilder()
+            var apiError: String? = null
+
+            geminiClient.streamInteraction(
+                apiKey = cfg.geminiApiKey,
+                model = cfg.geminiModel,
+                userText = prompt,
+                systemInstruction = "You distill compact, accurate, up-to-date general knowledge cards for an offline on-device assistant.",
+                previousInteractionId = null,
+                imageFile = null,
+                enableGoogleSearch = cfg.enableGoogleSearch
+            ).collect { event ->
+                when (event) {
+                    is GeminiStreamEvent.TextDelta -> raw.append(event.text)
+                    is GeminiStreamEvent.Error -> apiError = event.message
+                    else -> Unit
+                }
+            }
+
+            if (apiError != null) {
+                _state.update { it.copy(isDistillingKnowledge = false) }
+                onDone(0, apiError)
+                return@launch
+            }
+
+            val items = extractKnowledgeTags(raw.toString())
+            var savedCount = 0
+            withContext(Dispatchers.IO) {
+                items.forEach { (topic, summary) ->
+                    if (memoryDb.addKnowledge(topic, summary, source = "wifi_study") > 0L) {
+                        savedCount++
+                    }
+                }
+            }
+
+            refreshFromDb()
+            _state.update { it.copy(isDistillingKnowledge = false) }
+            onDone(savedCount, null)
         }
     }
 
@@ -99,9 +189,13 @@ class AssistantCoordinator(
     fun importMemoryOrGeminiInfo(raw: String, onDone: (Int) -> Unit) {
         scope.launch(Dispatchers.IO) {
             val count = memoryDb.importBackupOrText(raw)
-            val mems = memoryDb.getAllMemories()
-            val ctx = memoryDb.getGeminiContextProfile()
-            _state.update { it.copy(memories = mems, geminiContext = ctx) }
+            _state.update {
+                it.copy(
+                    memories = memoryDb.getAllMemories(),
+                    knowledge = memoryDb.getAllKnowledge(),
+                    geminiContext = memoryDb.getGeminiContextProfile()
+                )
+            }
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = true) }
             withContext(Dispatchers.Main) { onDone(count) }
         }
@@ -146,7 +240,6 @@ class AssistantCoordinator(
             val config = prefs.config.value
             val explicitSaved = mutableListOf<String>()
 
-            // 1. Always detect & save explicit memory phrases locally (works 100% offline too)
             val explicitFact = extractExplicitMemoryCommand(text)
             if (explicitFact != null) {
                 withContext(Dispatchers.IO) {
@@ -156,17 +249,15 @@ class AssistantCoordinator(
                 }
             }
 
-            // 2. Store user message locally
             val userMsg = ChatMessage(
                 role = "user",
-                content = text.ifBlank { "[photo]" },
+                content = text.ifBlank { "[foto]" },
                 engine = "user",
                 imagePath = imageFile?.absolutePath
             )
             withContext(Dispatchers.IO) { memoryDb.addMessage(userMsg) }
             refreshFromDb()
 
-            // 3. Determine execution engine: Gemini Cloud vs Local LiteRT-LM Offline
             val hasApiKey = config.geminiApiKey.isNotBlank()
             val hasLocalModel = config.localModelPath.isNotBlank() && File(config.localModelPath).exists()
 
@@ -175,51 +266,43 @@ class AssistantCoordinator(
                 AiRoutingMode.LOCAL_ONLY -> false
                 AiRoutingMode.AUTO -> when {
                     hasInternet && hasApiKey -> true
-                    imageFile != null && hasInternet && hasApiKey -> true
                     hasLocalModel -> false
-                    hasInternet && hasApiKey -> true
                     else -> false
                 }
             }
 
             if (useCloud) {
                 if (!hasInternet) {
-                    handleUnavailable(
-                        "No internet connection. Switch to AUTO or OFFLINE mode in Settings to chat locally.",
-                        explicitSaved
+                    saveAssistantReply(
+                        "Sin conexión. Cambia a modo AUTO u OFFLINE para platicar localmente con Justin.",
+                        engine = "system",
+                        savedMemories = explicitSaved
                     )
                     return@launch
                 }
                 if (!hasApiKey) {
-                    handleUnavailable(
-                        "Add your Gemini API key in Settings -> Gemini Cloud (or download an offline model for local chat).",
-                        explicitSaved
+                    saveAssistantReply(
+                        "Agrega tu Gemini API key en Ajustes → Gemini Cloud (o descarga un modelo local para conversar offline).",
+                        engine = "system",
+                        savedMemories = explicitSaved
                     )
                     return@launch
                 }
-                runGeminiCloud(
-                    text = text,
-                    imageFile = imageFile,
-                    explicitSavedMemories = explicitSaved
-                )
+                runGeminiCloud(text, imageFile, explicitSaved)
             } else {
                 if (!hasLocalModel) {
                     val hint = if (explicitSaved.isNotEmpty()) {
                         "Guardado en memoria local: \"${explicitSaved.first()}\". " +
-                            "Para conversar 100% offline, descarga un modelo local (Qwen3 0.6B ~600 MB) en Settings -> Offline AI."
+                            "Para conversar offline, descarga Qwen3 0.6B (~600 MB) en Ajustes → IA Offline."
                     } else if (!hasInternet) {
-                        "Sin conexión y sin modelo offline descargado todavía. Conéctate a Wi-Fi y descarga Qwen3 0.6B (~600 MB) en Settings -> Offline AI."
+                        "Sin internet y sin modelo offline todavía. Conéctate a Wi-Fi y descarga Qwen3 0.6B (~600 MB) en Ajustes → IA Offline."
                     } else {
-                        "Configura tu Gemini API key en Settings -> Gemini Cloud, o descarga un modelo local en Settings -> Offline AI."
+                        "Agrega tu Gemini API key en Ajustes → Gemini Cloud, o descarga un modelo local en Ajustes → IA Offline."
                     }
                     saveAssistantReply(hint, engine = "system", savedMemories = explicitSaved)
                     return@launch
                 }
-                runLocalOffline(
-                    text = text,
-                    hadImage = imageFile != null,
-                    explicitSavedMemories = explicitSaved
-                )
+                runLocalOffline(text, hadImage = imageFile != null, explicitSavedMemories = explicitSaved)
             }
         }
     }
@@ -237,7 +320,8 @@ class AssistantCoordinator(
             memoryDb.buildUnifiedSystemPrompt(
                 userQuery = text,
                 isLocalOffline = false,
-                includeRecentTranscript = needsTranscriptSync
+                includeRecentTranscript = needsTranscriptSync,
+                enableAutoLearnKnowledge = config.autoLearnOfflineKnowledge
             )
         }
 
@@ -269,12 +353,10 @@ class AssistantCoordinator(
                 enableGoogleSearch = config.enableGoogleSearch
             ).collect { event ->
                 when (event) {
-                    is GeminiStreamEvent.InteractionCreated -> {
-                        capturedId = event.interactionId
-                    }
+                    is GeminiStreamEvent.InteractionCreated -> capturedId = event.interactionId
                     is GeminiStreamEvent.TextDelta -> {
                         rawBuilder.append(event.text)
-                        _state.update { it.copy(streamingReply = stripMemoryTags(rawBuilder.toString())) }
+                        _state.update { it.copy(streamingReply = stripAllMetaTags(rawBuilder.toString())) }
                     }
                     is GeminiStreamEvent.Completed -> {
                         if (!event.interactionId.isNullOrBlank()) capturedId = event.interactionId
@@ -304,14 +386,27 @@ class AssistantCoordinator(
 
             val rawReply = rawBuilder.toString().trim()
             val extractedMemories = extractMemoryTags(rawReply)
-            val allSaved = (explicitSavedMemories + extractedMemories).distinct()
-            val cleanReply = stripMemoryTags(rawReply).ifBlank { "(empty response)" }
+            val extractedKnowledge = if (config.autoLearnOfflineKnowledge) {
+                extractKnowledgeTags(rawReply)
+            } else {
+                emptyList()
+            }
+
+            val allSavedMemories = (explicitSavedMemories + extractedMemories).distinct()
+            val savedKnowledgeLabels = mutableListOf<String>()
 
             withContext(Dispatchers.IO) {
                 extractedMemories.forEach { fact ->
                     memoryDb.addMemory(fact, category = "general", source = "gemini")
                 }
+                extractedKnowledge.forEach { (topic, summary) ->
+                    if (memoryDb.addKnowledge(topic, summary, source = "gemini_auto") > 0L) {
+                        savedKnowledgeLabels.add("$topic: $summary")
+                    }
+                }
             }
+
+            val cleanReply = stripAllMetaTags(rawReply).ifBlank { "(sin respuesta)" }
 
             prefs.update {
                 it.copy(
@@ -320,7 +415,12 @@ class AssistantCoordinator(
                 )
             }
 
-            saveAssistantReply(cleanReply, engine = "gemini", savedMemories = allSaved)
+            saveAssistantReply(
+                reply = cleanReply,
+                engine = "gemini",
+                savedMemories = allSavedMemories,
+                learnedKnowledge = savedKnowledgeLabels
+            )
             return
         }
     }
@@ -349,7 +449,7 @@ class AssistantCoordinator(
         }
 
         val effectivePrompt = if (hadImage) {
-            "$text\n(Note: User attached an image, but you are running in text-only offline mode.)"
+            "$text\n(Nota: el usuario adjuntó una foto, pero estás en modo offline solo texto.)"
         } else {
             text
         }
@@ -363,8 +463,7 @@ class AssistantCoordinator(
                 prompt = effectivePrompt,
                 onToken = { piece ->
                     buffer.append(piece)
-                    val visible = cleanThinkingTags(buffer.toString())
-                    _state.update { it.copy(streamingReply = visible) }
+                    _state.update { it.copy(streamingReply = cleanThinkingTags(buffer.toString())) }
                 }
             )
         } catch (e: CancellationException) {
@@ -373,8 +472,7 @@ class AssistantCoordinator(
 
         result.fold(
             onSuccess = { full ->
-                val cleaned = cleanThinkingTags(full).ifBlank { "(empty response)" }
-                // Mark pending sync so next Gemini online turn absorbs offline conversation continuity
+                val cleaned = cleanThinkingTags(full).ifBlank { "(sin respuesta)" }
                 prefs.update { it.copy(pendingOfflineSync = true) }
                 saveAssistantReply(cleaned, engine = "local", savedMemories = explicitSavedMemories)
             },
@@ -383,35 +481,28 @@ class AssistantCoordinator(
                     it.copy(
                         isThinking = false,
                         streamingReply = "",
-                        errorBanner = err.message ?: "Offline model error"
+                        errorBanner = err.message ?: "Error del motor offline"
                     )
                 }
             }
         )
     }
 
-    private suspend fun handleUnavailable(message: String, savedMemories: List<String>) {
-        saveAssistantReply(message, engine = "system", savedMemories = savedMemories)
-    }
-
     private suspend fun saveAssistantReply(
         reply: String,
         engine: String,
-        savedMemories: List<String>
+        savedMemories: List<String> = emptyList(),
+        learnedKnowledge: List<String> = emptyList()
     ) {
         val msg = ChatMessage(
             role = "assistant",
             content = reply,
             engine = engine,
-            savedMemories = savedMemories
+            savedMemories = savedMemories,
+            learnedKnowledge = learnedKnowledge
         )
         withContext(Dispatchers.IO) { memoryDb.addMessage(msg) }
-        _state.update {
-            it.copy(
-                isThinking = false,
-                streamingReply = ""
-            )
-        }
+        _state.update { it.copy(isThinking = false, streamingReply = "") }
         refreshFromDb()
 
         val cfg = prefs.config.value
@@ -426,11 +517,25 @@ class AssistantCoordinator(
             .filter { it.length >= 3 }
             .toList()
 
-    private fun stripMemoryTags(raw: String): String =
-        MEMORY_TAG_REGEX.replace(raw, "").trim()
+    private fun extractKnowledgeTags(raw: String): List<Pair<String, String>> =
+        KNOWLEDGE_TAG_REGEX.findAll(raw)
+            .mapNotNull { match ->
+                val body = match.groupValues[1].trim()
+                val parts = body.split("|", limit = 2)
+                if (parts.size == 2) {
+                    val topic = parts[0].trim().ifBlank { "general" }
+                    val summary = parts[1].trim()
+                    if (summary.length >= 6) topic to summary else null
+                } else if (body.length >= 6) {
+                    "general" to body
+                } else null
+            }
+            .toList()
+
+    private fun stripAllMetaTags(raw: String): String =
+        KNOWLEDGE_TAG_REGEX.replace(MEMORY_TAG_REGEX.replace(raw, ""), "").trim()
 
     private fun cleanThinkingTags(raw: String): String {
-        // Strip Qwen3 <think>...</think> reasoning blocks cleanly for voice/card output
         val noClosedThink = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "")
         val openIdx = noClosedThink.indexOf("<think>", ignoreCase = true)
         return if (openIdx >= 0) noClosedThink.substring(0, openIdx).trim() else noClosedThink.trim()
@@ -454,5 +559,6 @@ class AssistantCoordinator(
 
     private companion object {
         val MEMORY_TAG_REGEX = Regex("\\[MEMORY:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        val KNOWLEDGE_TAG_REGEX = Regex("\\[KNOWLEDGE:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
     }
 }

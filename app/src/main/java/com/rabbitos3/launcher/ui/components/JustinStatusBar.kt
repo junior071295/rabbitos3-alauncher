@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +25,8 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,29 +39,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rabbitos3.launcher.data.DeviceSnapshot
-import com.rabbitos3.launcher.ui.theme.RabbitColors
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
-fun RabbitStatusBar(
+fun JustinStatusBar(
     snapshot: DeviceSnapshot,
     engineBadgeText: String,
     isLocalOfflineMode: Boolean,
     isBusy: Boolean,
-    memoryCount: Int,
+    totalKnowledgeCount: Int,
     onCycleRoutingMode: () -> Unit,
     onOpenMemoryVault: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val cs = MaterialTheme.colorScheme
     var timeText by remember { mutableStateOf(formatTime()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -80,14 +80,16 @@ fun RabbitStatusBar(
         label = "pulseAlpha"
     )
 
-    val dotColor = if (isLocalOfflineMode) RabbitColors.Online else RabbitColors.Orange
+    val pillBg = if (isLocalOfflineMode) cs.tertiaryContainer else cs.primaryContainer
+    val pillFg = if (isLocalOfflineMode) cs.onTertiaryContainer else cs.onPrimaryContainer
+    val dotColor = if (isLocalOfflineMode) cs.tertiary else cs.primary
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(RabbitColors.Black)
-            .statusBarsPadding()
-            .height(36.dp)
+            .background(cs.background)
+            .safeTopAndCutoutPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .pointerInput(Unit) {
                 var dragAccumulated = 0f
                 detectVerticalDragGestures(
@@ -100,57 +102,54 @@ fun RabbitStatusBar(
                         }
                     }
                 )
-            }
-            .padding(horizontal = 12.dp),
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left: Active AI Engine badge (tap to cycle AUTO / GEMINI / OFFLINE)
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(RabbitColors.Surface)
-                .clickable(onClick = onCycleRoutingMode)
-                .padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Left: Expressive Justin Mode Pill (tap to cycle AUTO / GEMINI / OFFLINE)
+        Surface(
+            shape = CircleShape,
+            color = pillBg,
+            onClick = onCycleRoutingMode
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .alpha(if (isBusy) pulseAlpha else 1f)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = engineBadgeText.lowercase(),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (isLocalOfflineMode) RabbitColors.Online else RabbitColors.TextPrimary
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .alpha(if (isBusy) pulseAlpha else 1f)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = "justin · $engineBadgeText",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = pillFg
+                )
+            }
         }
 
-        // Center: crisp monospace clock
-        Text(
-            text = timeText,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = RabbitColors.TextSecondary
-        )
-
-        // Right: Wi-Fi, BT, Battery, Memory Vault, Settings
+        // Right: Telemetry + Memory Vault + Settings
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Text(
+                text = timeText,
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant
+            )
+
             if (snapshot.isBluetoothEnabled) {
                 Icon(
                     imageVector = Icons.Rounded.Bluetooth,
                     contentDescription = "Bluetooth",
-                    tint = RabbitColors.TextSecondary,
-                    modifier = Modifier.size(13.dp)
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp)
                 )
             }
 
@@ -164,65 +163,67 @@ fun RabbitStatusBar(
                     Icon(
                         imageVector = Icons.Rounded.Bolt,
                         contentDescription = "Charging",
-                        tint = RabbitColors.Orange,
-                        modifier = Modifier.size(12.dp)
+                        tint = cs.primary,
+                        modifier = Modifier.size(13.dp)
                     )
                 }
                 Text(
                     text = "${snapshot.batteryPercent}%",
-                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
                     color = when {
-                        snapshot.isCharging -> RabbitColors.Orange
-                        snapshot.batteryPercent <= 15 -> RabbitColors.Danger
-                        else -> RabbitColors.TextSecondary
+                        snapshot.isCharging -> cs.primary
+                        snapshot.batteryPercent <= 15 -> cs.error
+                        else -> cs.onSurfaceVariant
                     }
                 )
             }
 
-            // Memory Vault button
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(RabbitColors.SurfaceElevated)
-                    .clickable(onClick = onOpenMemoryVault)
-                    .padding(horizontal = 5.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Memory & Offline Knowledge Vault pill
+            Surface(
+                shape = CircleShape,
+                color = cs.surfaceContainerHigh,
+                onClick = onOpenMemoryVault
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Psychology,
-                    contentDescription = "Memory & Gemini Context",
-                    tint = RabbitColors.TextPrimary,
-                    modifier = Modifier.size(14.dp)
-                )
-                if (memoryCount > 0) {
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = memoryCount.toString(),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RabbitColors.Orange
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Psychology,
+                        contentDescription = "Memoria y Conocimiento",
+                        tint = cs.onSurface,
+                        modifier = Modifier.size(15.dp)
                     )
+                    if (totalKnowledgeCount > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = totalKnowledgeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
             // Settings button
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(RabbitColors.SurfaceElevated)
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                contentAlignment = Alignment.Center
+            Surface(
+                shape = CircleShape,
+                color = cs.surfaceContainerHigh,
+                onClick = onOpenSettings
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = "Settings",
-                    tint = RabbitColors.Orange,
-                    modifier = Modifier.size(14.dp)
-                )
+                Box(
+                    modifier = Modifier.padding(7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Ajustes",
+                        tint = cs.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }
@@ -233,6 +234,7 @@ private fun WifiSignalBars(
     connected: Boolean,
     level: Int
 ) {
+    val cs = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(1.5.dp)
@@ -247,9 +249,9 @@ private fun WifiSignalBars(
                     .clip(RoundedCornerShape(1.dp))
                     .background(
                         when {
-                            lit -> RabbitColors.TextPrimary
-                            connected -> RabbitColors.TextMuted
-                            else -> RabbitColors.Border
+                            lit -> cs.onSurface
+                            connected -> cs.onSurfaceVariant.copy(alpha = 0.45f)
+                            else -> cs.outlineVariant
                         }
                     )
             )

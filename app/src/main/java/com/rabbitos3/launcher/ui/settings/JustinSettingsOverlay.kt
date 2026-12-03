@@ -1,7 +1,6 @@
 package com.rabbitos3.launcher.ui.settings
 
 import android.app.Activity
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
@@ -40,6 +38,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -53,8 +52,8 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -80,23 +78,26 @@ import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.DeviceSnapshot
 import com.rabbitos3.launcher.data.LauncherConfig
 import com.rabbitos3.launcher.data.SystemController
-import com.rabbitos3.launcher.ui.components.RabbitActionRow
-import com.rabbitos3.launcher.ui.components.RabbitCard
-import com.rabbitos3.launcher.ui.components.RabbitDivider
-import com.rabbitos3.launcher.ui.components.RabbitPrimaryButton
-import com.rabbitos3.launcher.ui.components.RabbitQuickTile
-import com.rabbitos3.launcher.ui.components.RabbitSecondaryButton
-import com.rabbitos3.launcher.ui.components.RabbitSectionHeader
-import com.rabbitos3.launcher.ui.components.RabbitSliderRow
-import com.rabbitos3.launcher.ui.components.RabbitToggleRow
-import com.rabbitos3.launcher.ui.theme.RabbitColors
+import com.rabbitos3.launcher.data.ThemeMode
+import com.rabbitos3.launcher.data.ThemePalette
+import com.rabbitos3.launcher.ui.components.ExpressiveActionRow
+import com.rabbitos3.launcher.ui.components.ExpressiveCard
+import com.rabbitos3.launcher.ui.components.ExpressiveDivider
+import com.rabbitos3.launcher.ui.components.ExpressivePrimaryButton
+import com.rabbitos3.launcher.ui.components.ExpressiveQuickTile
+import com.rabbitos3.launcher.ui.components.ExpressiveSectionHeader
+import com.rabbitos3.launcher.ui.components.ExpressiveSliderRow
+import com.rabbitos3.launcher.ui.components.ExpressiveToggleRow
+import com.rabbitos3.launcher.ui.components.ExpressiveTonalButton
+import com.rabbitos3.launcher.ui.components.safeBottomAndCutoutPadding
+import com.rabbitos3.launcher.ui.components.safeTopAndCutoutPadding
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RabbitSettingsOverlay(
+fun JustinSettingsOverlay(
     activity: Activity,
     snapshot: DeviceSnapshot,
     config: LauncherConfig,
@@ -104,6 +105,7 @@ fun RabbitSettingsOverlay(
     downloadState: ModelDownloadState,
     installedModels: List<File>,
     memoryCount: Int,
+    knowledgeCount: Int,
     systemController: SystemController,
     onUpdateConfig: ((LauncherConfig) -> LauncherConfig) -> Unit,
     onRefreshSnapshot: () -> Unit,
@@ -119,6 +121,7 @@ fun RabbitSettingsOverlay(
     onClearChatHistory: () -> Unit,
     onClose: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showHfTokenDialog by remember { mutableStateOf(false) }
     var showClearChatConfirm by remember { mutableStateOf(false) }
@@ -132,70 +135,56 @@ fun RabbitSettingsOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(RabbitColors.Black)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(cs.background)
+            .safeTopAndCutoutPadding()
+            .safeBottomAndCutoutPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header
+            // Material 3 Expressive Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(RabbitColors.Orange)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Ajustes",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = cs.onBackground
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "settings",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = RabbitColors.TextPrimary
-                        )
-                        Text(
-                            text = "r1 personal ai // ${snapshot.deviceModel.lowercase()}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            color = RabbitColors.TextSecondary
-                        )
-                    }
+                    Text(
+                        text = "Justin · ${snapshot.deviceModel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = RabbitColors.SurfaceElevated,
-                    border = BorderStroke(1.dp, RabbitColors.BorderStrong),
+                    shape = CircleShape,
+                    color = cs.surfaceContainerHigh,
                     onClick = {
                         tick()
                         onClose()
                     }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = RabbitColors.Orange,
+                            contentDescription = "Cerrar",
+                            tint = cs.primary,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "back",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = RabbitColors.TextPrimary
+                            text = "Volver",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurface
                         )
                     }
                 }
@@ -207,14 +196,14 @@ fun RabbitSettingsOverlay(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
             ) {
-                // 4 Tactile Quick Control Tiles
+                // 4 Material 3 Expressive Quick Control Tiles
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RabbitQuickTile(
-                        label = "wi-fi",
-                        value = if (snapshot.isWifiConnected) snapshot.wifiSsid else if (snapshot.isWifiEnabled) "on" else "off",
+                    ExpressiveQuickTile(
+                        label = "Wi-Fi",
+                        value = if (snapshot.isWifiConnected) snapshot.wifiSsid else if (snapshot.isWifiEnabled) "On" else "Off",
                         icon = Icons.Rounded.Wifi,
                         active = snapshot.isWifiConnected,
                         onClick = {
@@ -223,9 +212,9 @@ fun RabbitSettingsOverlay(
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    RabbitQuickTile(
-                        label = "bt",
-                        value = if (snapshot.isBluetoothEnabled) "on" else "off",
+                    ExpressiveQuickTile(
+                        label = "BT",
+                        value = if (snapshot.isBluetoothEnabled) "On" else "Off",
                         icon = Icons.Rounded.Bluetooth,
                         active = snapshot.isBluetoothEnabled,
                         onClick = {
@@ -234,9 +223,9 @@ fun RabbitSettingsOverlay(
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    RabbitQuickTile(
-                        label = "sound",
-                        value = if (snapshot.isMuted) "muted" else "${(snapshot.mediaVolume * 100 / snapshot.mediaMaxVolume)}%",
+                    ExpressiveQuickTile(
+                        label = "Audio",
+                        value = if (snapshot.isMuted) "Mute" else "${(snapshot.mediaVolume * 100 / snapshot.mediaMaxVolume)}%",
                         icon = if (snapshot.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                         active = !snapshot.isMuted,
                         onClick = {
@@ -246,9 +235,9 @@ fun RabbitSettingsOverlay(
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    RabbitQuickTile(
-                        label = "docked",
-                        value = if (config.dockedKeepAwake) "awake" else "auto",
+                    ExpressiveQuickTile(
+                        label = "Docked",
+                        value = if (config.dockedKeepAwake) "Activo" else "Auto",
                         icon = Icons.Rounded.Dock,
                         active = config.dockedKeepAwake,
                         onClick = {
@@ -259,44 +248,74 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── GEMINI CLOUD & ROUTING ──
-                RabbitSectionHeader("gemini cloud & routing")
-                RabbitCard {
+                // ── APARIENCIA Y TEMA ADAPTABLE ──
+                ExpressiveSectionHeader("Apariencia y Material 3 Expressive")
+                ExpressiveCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
-                        Text(
-                            text = "AI routing mode",
-                            color = RabbitColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Paleta de colores",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "AUTO uses Gemini online and switches to local AI offline seamlessly.",
-                            color = RabbitColors.TextSecondary,
-                            fontSize = 11.sp
+                            text = "Adaptable usa los colores dinámicos de tu fondo (Material You).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            AiRoutingMode.entries.forEach { mode ->
-                                val selected = config.routingMode == mode
+                            ThemePalette.entries.forEach { pal ->
+                                val selected = config.themePalette == pal
                                 Surface(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) RabbitColors.Orange else RabbitColors.Border
-                                    ),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
                                     onClick = {
                                         tick()
-                                        onUpdateConfig { it.copy(routingMode = mode) }
+                                        onUpdateConfig { it.copy(themePalette = pal) }
+                                    }
+                                ) {
+                                    Text(
+                                        text = pal.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                val selected = config.themeMode == mode
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.secondaryContainer else cs.surfaceContainerHigh,
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(themeMode = mode) }
                                     }
                                 ) {
                                     Box(
@@ -305,10 +324,61 @@ fun RabbitSettingsOverlay(
                                     ) {
                                         Text(
                                             text = mode.label,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── GEMINI CLOUD & APRENDIZAJE ──
+                ExpressiveSectionHeader("Gemini Cloud y aprendizaje")
+                ExpressiveCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "Modo de motor IA",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "AUTO usa Gemini online y cambia solo al modelo local cuando no hay red.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AiRoutingMode.entries.forEach { mode ->
+                                val selected = config.routingMode == mode
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
+                                    onClick = {
+                                        tick()
+                                        onUpdateConfig { it.copy(routingMode = mode) }
+                                    }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = mode.label.uppercase(),
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary
+                                            color = if (selected) cs.onPrimary else cs.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -316,16 +386,16 @@ fun RabbitSettingsOverlay(
                         }
                     }
 
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    RabbitActionRow(
+                    ExpressiveActionRow(
                         title = "Gemini API Key",
                         subtitle = if (config.geminiApiKey.isNotBlank()) {
-                            "Configured (${config.geminiApiKey.take(6)}••••${config.geminiApiKey.takeLast(4)})"
+                            "Configurada (${config.geminiApiKey.take(6)}••••${config.geminiApiKey.takeLast(4)})"
                         } else {
-                            "Get a free key at aistudio.google.com/apikey"
+                            "Gratis en aistudio.google.com/apikey"
                         },
-                        trailingText = if (config.geminiApiKey.isNotBlank()) "READY" else "SET KEY",
+                        trailingText = if (config.geminiApiKey.isNotBlank()) "LISTA" else "AGREGAR",
                         trailingAccent = config.geminiApiKey.isBlank(),
                         icon = Icons.Rounded.Key,
                         onClick = {
@@ -334,43 +404,37 @@ fun RabbitSettingsOverlay(
                         }
                     )
 
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    // Gemini Model Picker
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = RabbitColors.Orange,
-                                modifier = Modifier.size(16.dp)
+                                tint = cs.primary,
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Gemini model",
-                                color = RabbitColors.TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
+                                text = "Modelo Gemini",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onSurface
                             )
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             LauncherConfig.AVAILABLE_GEMINI_MODELS.forEach { (modelId, _) ->
                                 val selected = config.geminiModel == modelId
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) RabbitColors.Orange else RabbitColors.Border
-                                    ),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
                                     onClick = {
                                         tick()
                                         onUpdateConfig { it.copy(geminiModel = modelId) }
@@ -378,22 +442,20 @@ fun RabbitSettingsOverlay(
                                 ) {
                                     Text(
                                         text = modelId,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    RabbitToggleRow(
-                        title = "Google Search grounding",
-                        subtitle = "Allow Gemini to search live web results when online",
+                    ExpressiveToggleRow(
+                        title = "Google Search en vivo",
+                        subtitle = "Permite a Gemini consultar información reciente en la web",
                         checked = config.enableGoogleSearch,
                         onCheckedChange = { enabled ->
                             tick()
@@ -402,12 +464,25 @@ fun RabbitSettingsOverlay(
                         icon = Icons.Rounded.Search
                     )
 
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    RabbitActionRow(
-                        title = "Memory & Gemini Context vault",
-                        subtitle = "Import Gemini Saved Info & manage local memories",
-                        trailingText = "$memoryCount ITEMS",
+                    ExpressiveToggleRow(
+                        title = "Auto-aprender para offline",
+                        subtitle = "Mientras está online, Justin guarda datos generales útiles para su IA local",
+                        checked = config.autoLearnOfflineKnowledge,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(autoLearnOfflineKnowledge = enabled) }
+                        },
+                        icon = Icons.Rounded.AutoStories
+                    )
+
+                    ExpressiveDivider()
+
+                    ExpressiveActionRow(
+                        title = "Memoria y Conocimiento Offline",
+                        subtitle = "$memoryCount memorias · $knowledgeCount notas aprendidas · Contexto Gemini",
+                        trailingText = "ABRIR",
                         trailingAccent = true,
                         icon = Icons.Rounded.Psychology,
                         onClick = {
@@ -418,102 +493,87 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── OFFLINE LOCAL AI (LITERT-LM) ──
-                RabbitSectionHeader("offline local ai (litert-lm)")
-                RabbitCard {
+                // ── IA OFFLINE LOCAL (LITERT-LM) ──
+                ExpressiveSectionHeader("IA Offline local (LiteRT-LM)")
+                ExpressiveCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp)
+                            .padding(18.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Memory,
-                                    contentDescription = null,
-                                    tint = if (localStatus.isLoaded) RabbitColors.Online else RabbitColors.TextSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = when {
-                                        localStatus.isLoading -> "Loading model..."
-                                        localStatus.isLoaded -> "Loaded · ${localStatus.activeBackend}"
-                                        config.localModelPath.isNotBlank() && File(config.localModelPath).exists() -> "Ready on disk (unloaded)"
-                                        else -> "No offline model installed"
-                                    },
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (localStatus.isLoaded) RabbitColors.Online else RabbitColors.TextPrimary
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = if (localStatus.isLoaded) cs.tertiary else cs.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = when {
+                                    localStatus.isLoading -> "Cargando modelo en RAM..."
+                                    localStatus.isLoaded -> "Cargado · ${localStatus.activeBackend}"
+                                    config.localModelPath.isNotBlank() && File(config.localModelPath).exists() -> "Listo en disco (RAM libre)"
+                                    else -> "Sin modelo offline descargado"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (localStatus.isLoaded) cs.tertiary else cs.onSurface
+                            )
                         }
 
                         if (localStatus.error != null) {
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = localStatus.error,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = RabbitColors.Danger
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 12.sp,
+                                color = cs.error
                             )
                         }
 
                         if (config.localModelPath.isNotBlank() && File(config.localModelPath).exists()) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (!localStatus.isLoaded && !localStatus.isLoading) {
-                                    RabbitPrimaryButton(
-                                        text = "preload ram",
-                                        onClick = {
-                                            tick()
-                                            onPreloadLocalModel()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    RabbitSecondaryButton(
-                                        text = "unload ram",
-                                        onClick = {
-                                            tick()
-                                            onUnloadLocalModel()
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                            Spacer(Modifier.height(12.dp))
+                            if (!localStatus.isLoaded && !localStatus.isLoading) {
+                                ExpressivePrimaryButton(
+                                    text = "Precargar en RAM",
+                                    onClick = {
+                                        tick()
+                                        onPreloadLocalModel()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                ExpressiveTonalButton(
+                                    text = "Liberar RAM",
+                                    onClick = {
+                                        tick()
+                                        onUnloadLocalModel()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
 
-                        // Download progress if active
                         if (downloadState.isDownloading) {
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = downloadState.statusText,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = RabbitColors.Orange
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.primary
                             )
                             Spacer(Modifier.height(6.dp))
                             LinearProgressIndicator(
                                 progress = { downloadState.progress.coerceIn(0f, 1f) },
-                                color = RabbitColors.Orange,
-                                trackColor = RabbitColors.Border,
+                                color = cs.primary,
+                                trackColor = cs.surfaceContainerHighest,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
+                                    .height(7.dp)
+                                    .clip(CircleShape)
                             )
-                            Spacer(Modifier.height(8.dp))
-                            RabbitSecondaryButton(
-                                text = "cancel download",
+                            Spacer(Modifier.height(10.dp))
+                            ExpressiveTonalButton(
+                                text = "Cancelar descarga",
                                 danger = true,
                                 onClick = onCancelDownload,
                                 modifier = Modifier.fillMaxWidth()
@@ -522,39 +582,33 @@ fun RabbitSettingsOverlay(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = downloadState.error,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = RabbitColors.Danger
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 12.sp,
+                                color = cs.error
                             )
                         }
                     }
 
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    // Installed Models List
                     if (installedModels.isNotEmpty()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "installed models",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                color = RabbitColors.TextMuted
+                                text = "Modelos instalados",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant
                             )
                             installedModels.forEach { file ->
                                 val selected = config.localModelPath == file.absolutePath
                                 val sizeMb = file.length() / (1024f * 1024f)
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) RabbitColors.OrangeMuted else RabbitColors.SurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) RabbitColors.Orange else RabbitColors.Border
-                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
                                     onClick = {
                                         tick()
                                         onSelectLocalModel(file)
@@ -563,28 +617,25 @@ fun RabbitSettingsOverlay(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = file.name,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (selected) RabbitColors.Orange else RabbitColors.TextPrimary
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) cs.onPrimaryContainer else cs.onSurface
                                             )
                                             Text(
-                                                text = String.format(Locale.US, "%.0f MB · %s", sizeMb, if (selected) "ACTIVE" else "tap to select"),
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 10.sp,
-                                                color = RabbitColors.TextSecondary
+                                                text = String.format(Locale.US, "%.0f MB · %s", sizeMb, if (selected) "ACTIVO" else "toca para usar"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.75f) else cs.onSurfaceVariant
                                             )
                                         }
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete model",
-                                            tint = RabbitColors.TextSecondary,
+                                            contentDescription = "Eliminar modelo",
+                                            tint = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant,
                                             modifier = Modifier
                                                 .size(20.dp)
                                                 .clickable {
@@ -596,16 +647,15 @@ fun RabbitSettingsOverlay(
                                 }
                             }
                         }
-                        RabbitDivider()
+                        ExpressiveDivider()
                     }
 
-                    // 1-Tap Download Presets
                     ModelDownloadManager.PRESETS.forEach { preset ->
                         val alreadyExists = installedModels.any { it.name == preset.fileName }
-                        RabbitActionRow(
-                            title = "Download ${preset.name}",
+                        ExpressiveActionRow(
+                            title = "Descargar ${preset.name}",
                             subtitle = "${preset.sizeLabel} · ${preset.description}",
-                            trailingText = if (alreadyExists) "INSTALLED" else "GET",
+                            trailingText = if (alreadyExists) "LISTO" else "BAJAR",
                             trailingAccent = !alreadyExists,
                             icon = Icons.Rounded.CloudDownload,
                             onClick = {
@@ -615,33 +665,33 @@ fun RabbitSettingsOverlay(
                                 }
                             }
                         )
-                        RabbitDivider()
+                        ExpressiveDivider()
                     }
 
-                    RabbitActionRow(
-                        title = "Import .litertlm file from storage",
-                        subtitle = "Pick a model copied via USB or ADB",
+                    ExpressiveActionRow(
+                        title = "Importar archivo .litertlm",
+                        subtitle = "Selecciona un modelo copiado por USB o ADB",
                         icon = Icons.Rounded.FolderOpen,
                         onClick = {
                             tick()
                             onImportLocalModelFile()
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Hugging Face token (optional)",
-                        subtitle = if (config.hfToken.isNotBlank()) "Token saved (for gated Gemma models)" else "Only needed for gated Hugging Face repos",
-                        trailingText = if (config.hfToken.isNotBlank()) "SET" else null,
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Token Hugging Face (opcional)",
+                        subtitle = if (config.hfToken.isNotBlank()) "Guardado (para modelos Gemma privados)" else "Solo necesario para repos privados",
+                        trailingText = if (config.hfToken.isNotBlank()) "LISTO" else null,
                         icon = Icons.Rounded.Key,
                         onClick = {
                             tick()
                             showHfTokenDialog = true
                         }
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "GPU acceleration (OpenCL)",
-                        subtitle = "Auto-falls back to CPU if Pixel 4a / LineageOS lacks OpenCL",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Aceleración GPU (OpenCL)",
+                        subtitle = "Cambia automáticamente a CPU si Pixel 4a no soporta OpenCL",
                         checked = config.localUseGpu,
                         onCheckedChange = { enabled ->
                             tick()
@@ -651,12 +701,12 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── VOICE & R1 CONTROLS ──
-                RabbitSectionHeader("voice & r1 controls")
-                RabbitCard {
-                    RabbitToggleRow(
-                        title = "Speak replies aloud (offline TTS)",
-                        subtitle = "Reads Gemini & Local AI responses like a Rabbit r1",
+                // ── VOZ Y CONTROLES ──
+                ExpressiveSectionHeader("Voz y controles físicos")
+                ExpressiveCard {
+                    ExpressiveToggleRow(
+                        title = "Leer respuestas en voz alta",
+                        subtitle = "Usa TTS de Android (funciona 100% offline)",
                         checked = config.autoSpeakReplies,
                         onCheckedChange = { enabled ->
                             tick()
@@ -664,10 +714,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.RecordVoiceOver
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Volume Down = Push-to-Talk",
-                        subtitle = "Use Pixel 4a Volume Down key as physical r1 voice button",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Volumen Abajo = Push-to-Talk",
+                        subtitle = "Usa la tecla física para hablar con Justin",
                         checked = config.volumeDownPtt,
                         onCheckedChange = { enabled ->
                             tick()
@@ -675,10 +725,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.Mic
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Shake for settings",
-                        subtitle = "Classic r1 gesture to toggle this menu",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Agitar para Ajustes",
+                        subtitle = "Agita tu Pixel 4a para abrir o cerrar este menú",
                         checked = config.shakeForSettings,
                         onCheckedChange = { enabled ->
                             tick()
@@ -686,32 +736,26 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.PhoneAndroid
                     )
-                    RabbitDivider()
+                    ExpressiveDivider()
 
-                    // Voice Language pills
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
                         Text(
-                            text = "Voice language",
-                            color = RabbitColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            text = "Idioma de voz",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         val langs = listOf("auto", "es-MX", "es-ES", "en-US")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             langs.forEach { lang ->
                                 val selected = config.voiceLanguage == lang
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) RabbitColors.Orange else RabbitColors.Border
-                                    ),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
                                     onClick = {
                                         tick()
                                         onUpdateConfig { it.copy(voiceLanguage = lang) }
@@ -719,21 +763,19 @@ fun RabbitSettingsOverlay(
                                 ) {
                                     Text(
                                         text = lang,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Clear conversation history",
-                        subtitle = "Clears chat messages (keeps all local memories & Gemini Context)",
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Limpiar historial de chat",
+                        subtitle = "Borra mensajes (conserva memorias y conocimiento offline)",
                         icon = Icons.Rounded.DeleteForever,
                         danger = true,
                         onClick = {
@@ -743,10 +785,10 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── NETWORK & BLUETOOTH ──
-                RabbitSectionHeader("network & devices")
-                RabbitCard {
-                    RabbitActionRow(
+                // ── RED Y DISPOSITIVOS ──
+                ExpressiveSectionHeader("Red y dispositivos")
+                ExpressiveCard {
+                    ExpressiveActionRow(
                         title = "Wi-Fi",
                         subtitle = buildString {
                             append(snapshot.wifiSsid)
@@ -755,7 +797,7 @@ fun RabbitSettingsOverlay(
                                 append(snapshot.ipAddress)
                             }
                         },
-                        trailingText = if (snapshot.isWifiConnected) "CONNECTED" else "CONFIGURE",
+                        trailingText = if (snapshot.isWifiConnected) "ACTIVO" else "CONECTAR",
                         trailingAccent = snapshot.isWifiConnected,
                         icon = Icons.Rounded.Wifi,
                         onClick = {
@@ -763,25 +805,25 @@ fun RabbitSettingsOverlay(
                             systemController.openWifiPanel(activity)
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "All Wi-Fi networks",
-                        subtitle = "Saved networks, DNS & advanced Wi-Fi",
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Todas las redes Wi-Fi",
+                        subtitle = "Redes guardadas, DNS y ajustes avanzados",
                         icon = Icons.Rounded.Wifi,
                         onClick = {
                             tick()
                             systemController.openFullWifiSettings(activity)
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
                         title = "Bluetooth",
                         subtitle = when {
-                            !snapshot.isBluetoothEnabled -> "Off"
+                            !snapshot.isBluetoothEnabled -> "Desactivado"
                             snapshot.pairedBluetoothDevices.isNotEmpty() ->
-                                "Paired: ${snapshot.pairedBluetoothDevices.joinToString(", ")}"
-                            !snapshot.hasBluetoothPermission -> "Tap to manage or grant BT permission"
-                            else -> "On · No paired devices"
+                                "Vinculados: ${snapshot.pairedBluetoothDevices.joinToString(", ")}"
+                            !snapshot.hasBluetoothPermission -> "Toca para gestionar o dar permiso BT"
+                            else -> "Activado · Sin dispositivos"
                         },
                         trailingText = if (snapshot.isBluetoothEnabled) "ON" else "OFF",
                         trailingAccent = snapshot.isBluetoothEnabled,
@@ -791,11 +833,11 @@ fun RabbitSettingsOverlay(
                             systemController.openBluetoothSettings(activity)
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Cellular & Airplane mode",
-                        subtitle = if (snapshot.isAirplaneMode) "Airplane mode active" else "SIM, hotspot & network settings",
-                        trailingText = if (snapshot.isAirplaneMode) "AIRPLANE" else null,
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Red móvil y Modo Avión",
+                        subtitle = if (snapshot.isAirplaneMode) "Modo avión activo" else "SIM, zona Wi-Fi y red",
+                        trailingText = if (snapshot.isAirplaneMode) "AVIÓN" else null,
                         trailingAccent = snapshot.isAirplaneMode,
                         icon = Icons.Rounded.SignalCellularAlt,
                         onClick = {
@@ -805,42 +847,40 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── DISPLAY ──
-                RabbitSectionHeader("display")
-                RabbitCard {
+                // ── PANTALLA Y SONIDO ──
+                ExpressiveSectionHeader("Pantalla y sonido")
+                ExpressiveCard {
                     if (!snapshot.canWriteSettings) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(RabbitColors.OrangeMuted)
+                                .background(cs.primaryContainer.copy(alpha = 0.65f))
                                 .clickable {
                                     tick()
                                     systemController.openWriteSettingsPermission(activity)
                                 }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "allow system brightness & timeout control",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = RabbitColors.Orange,
+                                text = "Permite modificar brillo y suspensión del sistema",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.onPrimaryContainer,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = "GRANT →",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                text = "DAR PERMISO →",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = RabbitColors.Orange
+                                color = cs.primary
                             )
                         }
-                        RabbitDivider()
+                        ExpressiveDivider()
                     }
 
-                    RabbitSliderRow(
-                        title = "Brightness",
+                    ExpressiveSliderRow(
+                        title = "Brillo",
                         valueLabel = "${(brightnessSlider * 100).roundToInt()}%",
                         value = brightnessSlider,
                         valueRange = 0.03f..1f,
@@ -850,10 +890,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.Brightness6
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Auto-brightness",
-                        subtitle = "Adaptive display brightness",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Brillo automático",
+                        subtitle = "Ajuste adaptativo de pantalla",
                         checked = snapshot.isAutoBrightness,
                         onCheckedChange = { enabled ->
                             tick()
@@ -866,20 +906,19 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.Brightness6
                     )
-                    RabbitDivider()
+                    ExpressiveDivider()
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
                         Text(
-                            text = "Auto-sleep timeout",
-                            color = RabbitColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            text = "Tiempo de suspensión",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onSurface
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         val timeouts = listOf(
                             30_000 to "30s",
                             60_000 to "1m",
@@ -889,18 +928,14 @@ fun RabbitSettingsOverlay(
                             1_800_000 to "30m"
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             timeouts.forEach { (ms, label) ->
                                 val selected = snapshot.screenTimeoutMs == ms
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) RabbitColors.Orange else RabbitColors.SurfaceElevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) RabbitColors.Orange else RabbitColors.Border
-                                    ),
+                                    shape = CircleShape,
+                                    color = if (selected) cs.primary else cs.surfaceContainerHigh,
                                     onClick = {
                                         tick()
                                         if (!snapshot.canWriteSettings) {
@@ -913,21 +948,19 @@ fun RabbitSettingsOverlay(
                                 ) {
                                     Text(
                                         text = label,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) RabbitColors.Black else RabbitColors.TextSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Docked mode",
-                        subtitle = "Keep OLED display awake while charging",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Modo Docked",
+                        subtitle = "Mantener pantalla encendida al cargar",
                         checked = config.dockedKeepAwake,
                         onCheckedChange = { enabled ->
                             tick()
@@ -935,10 +968,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.Dock
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Immersive fullscreen",
-                        subtitle = "Hide Android navigation & status bars",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Pantalla inmersiva",
+                        subtitle = "Oculta barras de Android respetando el cutout de la cámara",
                         checked = config.immersiveMode,
                         onCheckedChange = { enabled ->
                             tick()
@@ -946,14 +979,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.Fullscreen
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Top status strip",
-                        subtitle = if (config.showStatusBar) {
-                            "Swipe down or tap icon for settings"
-                        } else {
-                            "Hidden — swipe down from top edge or shake for settings"
-                        },
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Barra superior de Justin",
+                        subtitle = "Desliza desde arriba o agita para abrir Ajustes si la ocultas",
                         checked = config.showStatusBar,
                         onCheckedChange = { enabled ->
                             tick()
@@ -961,13 +990,9 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.ViewStream
                     )
-                }
-
-                // ── SOUND & HAPTICS ──
-                RabbitSectionHeader("sound & haptics")
-                RabbitCard {
-                    RabbitSliderRow(
-                        title = "Media / TTS volume",
+                    ExpressiveDivider()
+                    ExpressiveSliderRow(
+                        title = "Volumen multimedia / TTS",
                         valueLabel = "${(mediaVolSlider / snapshot.mediaMaxVolume * 100).roundToInt()}%",
                         value = mediaVolSlider,
                         valueRange = 0f..snapshot.mediaMaxVolume.toFloat(),
@@ -977,9 +1002,9 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.AutoMirrored.Rounded.VolumeUp
                     )
-                    RabbitDivider()
-                    RabbitSliderRow(
-                        title = "Voice / call volume",
+                    ExpressiveDivider()
+                    ExpressiveSliderRow(
+                        title = "Volumen de voz",
                         valueLabel = "${(voiceVolSlider / snapshot.voiceMaxVolume * 100).roundToInt()}%",
                         value = voiceVolSlider,
                         valueRange = 0f..snapshot.voiceMaxVolume.toFloat(),
@@ -989,10 +1014,10 @@ fun RabbitSettingsOverlay(
                         },
                         icon = Icons.Rounded.RecordVoiceOver
                     )
-                    RabbitDivider()
-                    RabbitToggleRow(
-                        title = "Tactile haptics",
-                        subtitle = "Subtle r1-style clicks on controls & PTT",
+                    ExpressiveDivider()
+                    ExpressiveToggleRow(
+                        title = "Vibración táctil",
+                        subtitle = "Respuesta háptica sutil al tocar controles",
                         checked = config.hapticsEnabled,
                         onCheckedChange = { enabled ->
                             systemController.vibrateTick(enabled)
@@ -1002,13 +1027,13 @@ fun RabbitSettingsOverlay(
                     )
                 }
 
-                // ── PIXEL 4A HARDWARE & SYSTEM ──
-                RabbitSectionHeader("device & system")
-                RabbitCard {
+                // ── DISPOSITIVO Y SISTEMA ──
+                ExpressiveSectionHeader("Dispositivo y sistema")
+                ExpressiveCard {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp)
+                            .padding(18.dp)
                     ) {
                         val usedRamMb = (snapshot.totalRamMb - snapshot.freeRamMb).coerceAtLeast(0L)
                         val ramProgress = if (snapshot.totalRamMb > 0L) {
@@ -1020,59 +1045,54 @@ fun RabbitSettingsOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "RAM FREE",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = RabbitColors.TextSecondary
+                                text = "RAM libre",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.onSurfaceVariant
                             )
                             Text(
                                 text = "${formatGbFromMb(snapshot.freeRamMb)} / ${formatGbFromMb(snapshot.totalRamMb)}",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = RabbitColors.Orange
+                                style = MaterialTheme.typography.labelLarge,
+                                color = cs.primary
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { ramProgress },
-                            color = RabbitColors.Orange,
-                            trackColor = RabbitColors.Border,
+                            color = cs.primary,
+                            trackColor = cs.surfaceContainerHighest,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .height(6.dp)
+                                .clip(CircleShape)
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            TelemetryBadge(
-                                label = "BATTERY",
+                            TelemetryStat(
+                                label = "Batería",
                                 value = "${snapshot.batteryPercent}% · ${String.format(Locale.US, "%.1f°C", snapshot.batteryTempC)}"
                             )
-                            TelemetryBadge(
-                                label = "STORAGE FREE",
+                            TelemetryStat(
+                                label = "Espacio libre",
                                 value = "${String.format(Locale.US, "%.1f", snapshot.freeStorageGb)} / ${String.format(Locale.US, "%.0f", snapshot.totalStorageGb)} GB"
                             )
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "${snapshot.deviceModel} · ${snapshot.androidVersion} · v${BuildConfig.VERSION_NAME}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            color = RabbitColors.TextMuted
+                            text = "${snapshot.deviceModel} · ${snapshot.androidVersion} · Justin v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
                         )
                     }
 
-                    RabbitDivider()
-
-                    RabbitActionRow(
-                        title = "Hardware permissions",
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Permisos de hardware",
                         subtitle = "Mic: ${if (snapshot.hasMicPermission) "OK" else "NO"} · Cam: ${if (snapshot.hasCameraPermission) "OK" else "NO"} · BT: ${if (snapshot.hasBluetoothPermission) "OK" else "NO"}",
-                        trailingText = if (snapshot.hasMicPermission && snapshot.hasCameraPermission) "READY" else "GRANT",
+                        trailingText = if (snapshot.hasMicPermission && snapshot.hasCameraPermission) "OK" else "DAR",
                         trailingAccent = !(snapshot.hasMicPermission && snapshot.hasCameraPermission),
                         icon = Icons.Rounded.Security,
                         onClick = {
@@ -1080,11 +1100,11 @@ fun RabbitSettingsOverlay(
                             onRequestRuntimePermissions()
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Default Home launcher",
-                        subtitle = if (snapshot.isDefaultLauncher) "Active Home app" else "Set as default Home launcher",
-                        trailingText = if (snapshot.isDefaultLauncher) "ACTIVE" else "SET",
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Launcher predeterminado",
+                        subtitle = if (snapshot.isDefaultLauncher) "Justin es tu pantalla de inicio activa" else "Establecer Justin como Home",
+                        trailingText = if (snapshot.isDefaultLauncher) "ACTIVO" else "FIJAR",
                         trailingAccent = !snapshot.isDefaultLauncher,
                         icon = Icons.Rounded.Home,
                         onClick = {
@@ -1092,10 +1112,10 @@ fun RabbitSettingsOverlay(
                             systemController.openHomeSettings(activity)
                         }
                     )
-                    RabbitDivider()
-                    RabbitActionRow(
-                        title = "Android / LineageOS settings",
-                        subtitle = "System escape hatch for updates, SIM & voice packs",
+                    ExpressiveDivider()
+                    ExpressiveActionRow(
+                        title = "Ajustes de Android / LineageOS",
+                        subtitle = "Acceso completo al sistema, SIM y paquetes de voz",
                         icon = Icons.Rounded.Settings,
                         onClick = {
                             tick()
@@ -1113,21 +1133,12 @@ fun RabbitSettingsOverlay(
         var keyDraft by remember { mutableStateOf(config.geminiApiKey) }
         AlertDialog(
             onDismissRequest = { showApiKeyDialog = false },
-            containerColor = RabbitColors.Surface,
-            titleContentColor = RabbitColors.TextPrimary,
-            textContentColor = RabbitColors.TextSecondary,
-            title = {
-                Text(
-                    text = "gemini api key",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            },
+            title = { Text("Gemini API Key", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
                     Text(
-                        text = "Stored locally on your Pixel 4a only. Get one free at aistudio.google.com/apikey",
+                        text = "Se guarda solo en tu Pixel 4a. Consíguela gratis en aistudio.google.com/apikey",
+                        style = MaterialTheme.typography.bodyMedium,
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.height(10.dp))
@@ -1136,21 +1147,15 @@ fun RabbitSettingsOverlay(
                         onValueChange = { keyDraft = it },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        placeholder = { Text("AIza...", fontFamily = FontFamily.Monospace) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RabbitColors.Orange,
-                            unfocusedBorderColor = RabbitColors.BorderStrong,
-                            focusedTextColor = RabbitColors.TextPrimary,
-                            unfocusedTextColor = RabbitColors.TextPrimary,
-                            cursorColor = RabbitColors.Orange
-                        ),
+                        placeholder = { Text("AIza...") },
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                RabbitPrimaryButton(
-                    text = "save",
+                ExpressivePrimaryButton(
+                    text = "Guardar",
                     onClick = {
                         onUpdateConfig { it.copy(geminiApiKey = keyDraft.trim()) }
                         showApiKeyDialog = false
@@ -1158,8 +1163,8 @@ fun RabbitSettingsOverlay(
                 )
             },
             dismissButton = {
-                RabbitSecondaryButton(
-                    text = "cancel",
+                ExpressiveTonalButton(
+                    text = "Cancelar",
                     onClick = { showApiKeyDialog = false }
                 )
             }
@@ -1170,21 +1175,12 @@ fun RabbitSettingsOverlay(
         var tokenDraft by remember { mutableStateOf(config.hfToken) }
         AlertDialog(
             onDismissRequest = { showHfTokenDialog = false },
-            containerColor = RabbitColors.Surface,
-            titleContentColor = RabbitColors.TextPrimary,
-            textContentColor = RabbitColors.TextSecondary,
-            title = {
-                Text(
-                    text = "hugging face token",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            },
+            title = { Text("Token de Hugging Face", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Column {
                     Text(
-                        text = "Optional. Only needed for gated Gemma downloads (Qwen3 0.6B needs no token).",
+                        text = "Opcional. Solo necesario para modelos Gemma privados (Qwen3 0.6B no requiere token).",
+                        style = MaterialTheme.typography.bodyMedium,
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.height(10.dp))
@@ -1193,21 +1189,15 @@ fun RabbitSettingsOverlay(
                         onValueChange = { tokenDraft = it },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        placeholder = { Text("hf_...", fontFamily = FontFamily.Monospace) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = RabbitColors.Orange,
-                            unfocusedBorderColor = RabbitColors.BorderStrong,
-                            focusedTextColor = RabbitColors.TextPrimary,
-                            unfocusedTextColor = RabbitColors.TextPrimary,
-                            cursorColor = RabbitColors.Orange
-                        ),
+                        placeholder = { Text("hf_...") },
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                RabbitPrimaryButton(
-                    text = "save",
+                ExpressivePrimaryButton(
+                    text = "Guardar",
                     onClick = {
                         onUpdateConfig { it.copy(hfToken = tokenDraft.trim()) }
                         showHfTokenDialog = false
@@ -1215,8 +1205,8 @@ fun RabbitSettingsOverlay(
                 )
             },
             dismissButton = {
-                RabbitSecondaryButton(
-                    text = "cancel",
+                ExpressiveTonalButton(
+                    text = "Cancelar",
                     onClick = { showHfTokenDialog = false }
                 )
             }
@@ -1226,26 +1216,16 @@ fun RabbitSettingsOverlay(
     if (showClearChatConfirm) {
         AlertDialog(
             onDismissRequest = { showClearChatConfirm = false },
-            containerColor = RabbitColors.Surface,
-            titleContentColor = RabbitColors.TextPrimary,
-            textContentColor = RabbitColors.TextSecondary,
-            title = {
-                Text(
-                    text = "clear conversation?",
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            },
+            title = { Text("¿Limpiar historial?", style = MaterialTheme.typography.titleLarge) },
             text = {
                 Text(
-                    text = "Clears the chat feed and resets the server thread. Your Local Memory Vault and Gemini Context remain untouched.",
-                    fontSize = 13.sp
+                    text = "Borra la conversación visible. Tus memorias personales, contexto de Gemini y conocimiento offline permanecen intactos.",
+                    style = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
-                RabbitSecondaryButton(
-                    text = "clear",
+                ExpressiveTonalButton(
+                    text = "Limpiar",
                     danger = true,
                     onClick = {
                         showClearChatConfirm = false
@@ -1255,8 +1235,8 @@ fun RabbitSettingsOverlay(
                 )
             },
             dismissButton = {
-                RabbitSecondaryButton(
-                    text = "cancel",
+                ExpressiveTonalButton(
+                    text = "Cancelar",
                     onClick = { showClearChatConfirm = false }
                 )
             }
@@ -1265,21 +1245,20 @@ fun RabbitSettingsOverlay(
 }
 
 @Composable
-private fun TelemetryBadge(label: String, value: String) {
+private fun TelemetryStat(label: String, value: String) {
+    val cs = MaterialTheme.colorScheme
     Column {
         Text(
             text = label,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            color = RabbitColors.TextMuted
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = value,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = RabbitColors.TextPrimary
+            style = MaterialTheme.typography.titleMedium,
+            fontSize = 13.sp,
+            color = cs.onSurface
         )
     }
 }
