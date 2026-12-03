@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist Rabbit r1 / OS3 geometric silhouette -->
+    <path
+        android:fillColor="#0A0A0A"
+        android:pathData="M37,28 C37,24 41,24 42,28 L46,44 L62,44 L66,28 C67,24 71,24 71,28 L68,46 C73,49 76,55 76,62 C76,73 66,80 54,80 C42,80 32,73 32,62 C32,55 35,49 40,46 Z" />
+    <!-- Minimalist LED eye dots -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46,60 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,60 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>
