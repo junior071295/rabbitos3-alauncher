@@ -40,6 +40,7 @@ class GeminiInteractionsClient {
         userText: String,
         systemInstruction: String,
         previousInteractionId: String? = null,
+        conversationHistory: List<Pair<String, String>> = emptyList(),
         imageFile: File? = null,
         enableGoogleSearch: Boolean = true
     ): Flow<GeminiStreamEvent> = flow {
@@ -50,6 +51,7 @@ class GeminiInteractionsClient {
                 userText = userText,
                 systemInstruction = systemInstruction,
                 previousInteractionId = previousInteractionId,
+                conversationHistory = conversationHistory,
                 imageFile = imageFile,
                 enableGoogleSearch = enableGoogleSearch,
                 stream = true
@@ -477,6 +479,7 @@ class GeminiInteractionsClient {
         userText: String,
         systemInstruction: String,
         previousInteractionId: String?,
+        conversationHistory: List<Pair<String, String>> = emptyList(),
         imageFile: File?,
         enableGoogleSearch: Boolean,
         stream: Boolean
@@ -492,7 +495,51 @@ class GeminiInteractionsClient {
             root.put("previous_interaction_id", previousInteractionId)
         }
 
-        if (imageFile != null && imageFile.exists()) {
+        val hasHistory = previousInteractionId.isNullOrBlank() && conversationHistory.isNotEmpty()
+        if (hasHistory) {
+            val steps = JSONArray()
+            for ((role, contentText) in conversationHistory) {
+                val trimmed = contentText.trim()
+                if (trimmed.isBlank()) continue
+                val stepType = if (role == "user") "user_input" else "model_output"
+                steps.put(
+                    JSONObject().apply {
+                        put("type", stepType)
+                        put(
+                            "content",
+                            JSONArray().apply {
+                                put(JSONObject().apply {
+                                    put("type", "text")
+                                    put("text", trimmed)
+                                })
+                            }
+                        )
+                    }
+                )
+            }
+            // Append current user turn (with optional inline JPEG image)
+            val currentContent = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "text")
+                    put("text", userText.ifBlank { "Describe lo que ves en esta imagen." })
+                })
+                if (imageFile != null && imageFile.exists()) {
+                    val b64 = Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
+                    put(JSONObject().apply {
+                        put("type", "image")
+                        put("data", b64)
+                        put("mime_type", "image/jpeg")
+                    })
+                }
+            }
+            steps.put(
+                JSONObject().apply {
+                    put("type", "user_input")
+                    put("content", currentContent)
+                }
+            )
+            root.put("input", steps)
+        } else if (imageFile != null && imageFile.exists()) {
             val bytes = imageFile.readBytes()
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             root.put(

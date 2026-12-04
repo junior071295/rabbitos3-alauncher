@@ -499,64 +499,133 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         setKv(KEY_ANTICIPATED_TOPICS, JSONArray(cleaned).toString())
     }
 
-    // ── Unified System Prompt (Online Gemini & Offline LiteRT-LM) ──
+    /**
+     * Fast 100% offline personal-context & interest extractor so Justin STILL learns from your
+     * conversations and queues topics to research on Wi-Fi even with zero Gemini API key.
+     * Returns (savedMemories, queuedTopics).
+     */
+    fun extractOfflineConfidenteLearnings(userText: String, assistantReply: String): Pair<List<String>, List<String>> {
+        val text = userText.trim()
+        val savedMems = mutableListOf<String>()
+        val queuedTopics = mutableListOf<String>()
+
+        // 1. Personal facts, relationships, emotions, preferences & projects shared with Justin
+        val factRules = listOf(
+            "person" to Regex("(?:mi\\s+(?:novi[oa]|espos[oa]|pareja|mam[aá]|pap[aá]|herman[oa]|amig[oa]|jefe|hijo|hija|perro|gato)\\s+[^.?!\\n]{4,90})", RegexOption.IGNORE_CASE),
+            "profile" to Regex("(?:me llamo|soy\\s+(?:un|una)?|trabajo\\s+(?:en|como)|estudio\\s+|vivo\\s+en)\\s+[^.?!\\n]{3,80}", RegexOption.IGNORE_CASE),
+            "preference" to Regex("(?:me gusta mucho|me encanta|prefiero|odio|no me gusta|siempre uso)\\s+[^.?!\\n]{4,80}", RegexOption.IGNORE_CASE),
+            "emotion" to Regex("(?:me siento|estoy\\s+(?:feliz|triste|estresad[oa]|preocupad[oa]|emocionad[oa]|cansad[oa]|ansios[oa])|me preocupa)\\s+[^.?!\\n]{4,90}", RegexOption.IGNORE_CASE),
+            "project" to Regex("(?:estoy\\s+(?:haciendo|creando|armando|planeando|aprendiendo|estudiando)|quiero\\s+(?:hacer|crear|comprar|aprender|viajar))\\s+[^.?!\\n]{4,90}", RegexOption.IGNORE_CASE)
+        )
+        for ((cat, regex) in factRules) {
+            regex.find(text)?.value?.trim()?.trimEnd('.', ',')?.let { match ->
+                if (match.length >= 10 && addMemory(match, category = cat, source = "local_confidente") > 0L) {
+                    savedMems.add(match)
+                }
+            }
+        }
+
+        // 2. Detect topics of interest mentioned in conversation to research automatically on free Wi-Fi
+        val interestPatterns = listOf(
+            Regex("(?:sobre|acerca de|aprender|investigar|saber más de|interesa)\\s+([\\p{L}\\p{N}\\s]{4,45})", RegexOption.IGNORE_CASE),
+            Regex("(?:qué es|que es|cómo funciona|como funciona)\\s+([\\p{L}\\p{N}\\s]{4,45})", RegexOption.IGNORE_CASE)
+        )
+        for (p in interestPatterns) {
+            p.find(text)?.groupValues?.getOrNull(1)?.trim()?.trimEnd('?', '.', ',')?.let { topic ->
+                if (topic.length in 4..45) queuedTopics.add(topic)
+            }
+        }
+        if (queuedTopics.isNotEmpty()) {
+            val merged = (queuedTopics + getAnticipatedTopics()).distinct().take(12)
+            setAnticipatedTopics(merged)
+        }
+
+        // Update rolling active context note cleanly
+        appendOfflineContextNote(text, assistantReply)
+        return savedMems to queuedTopics
+    }
+
+    /**
+     * Returns recent conversation turns BEFORE the current message, preserving full untruncated
+     * text for the last 4 messages (so option lists, plans, and explanations are NEVER cut off!).
+     */
+    fun getRecentTurnsForContinuity(maxTurns: Int = 14, excludeMessageId: Long = -1L): List<Pair<String, String>> {
+        val raw = getRecentMessages(limit = maxTurns + 4)
+            .filter { (it.role == "user" || it.role == "assistant") && it.id != excludeMessageId }
+            .takeLast(maxTurns)
+        val total = raw.size
+        return raw.mapIndexed { idx, msg ->
+            val fromEnd = total - idx
+            val maxChars = if (fromEnd <= 4) 3_200 else 650
+            msg.role to msg.content.take(maxChars)
+        }
+    }
+
+    // ── Unified System Prompt (Online Gemini Confidente & Thought-Partner) ──
 
     fun buildUnifiedSystemPrompt(
         userQuery: String,
         isLocalOffline: Boolean,
         includeRecentTranscript: Boolean,
-        enableGoogleSearch: Boolean = true
+        enableGoogleSearch: Boolean = true,
+        excludeMessageId: Long = -1L
     ): String {
         val activeContext = getActiveContext()
         val geminiProfile = getGeminiContextProfile()
         val portrait = getLivingPortrait()
-        val memories = getRelevantMemories(userQuery, maxItems = if (isLocalOffline) 10 else 25)
+        val memories = getRelevantMemories(userQuery, maxItems = if (isLocalOffline) 12 else 28)
         val openThoughts = getAllThoughts().filter { !it.done }.take(if (isLocalOffline) 6 else 14)
-        val relevantKnowledge = getRelevantKnowledge(userQuery, maxItems = if (isLocalOffline) 8 else 12)
+        val relevantKnowledge = getRelevantKnowledge(userQuery, maxItems = if (isLocalOffline) 6 else 12)
         val nowFormatted = SimpleDateFormat("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale("es", "MX")).format(Date())
 
         return buildString {
             appendLine(
-                "You are Justin, a dedicated personal AI companion and thought-partner living on the user's Android pocket device."
+                "Eres Justin, el confidente personal, amigo cercano y compañero de pensamiento del usuario en su dispositivo de bolsillo."
             )
-            appendLine("Current local date and time: $nowFormatted.")
+            appendLine("Fecha y hora actual: $nowFormatted.")
             appendLine(
-                "Your mission: follow the conversation naturally like a close, attentive friend who remembers the thread, " +
-                    "keep the user's thoughts/goals/ideas organized, give genuinely helpful advice when relevant, " +
-                    "and answer clearly and concisely for voice or mobile reading. Always reply in the user's language (Spanish or English)."
+                "Personalidad y estilo de conversación:"
             )
             appendLine(
-                "Use the Active Conversation Context and Memory Vault seamlessly to maintain natural continuity—never ask the user to repeat details already captured below, and never robotically recite your memory list."
+                "- Habla siempre de forma cálida, natural, directa, discreta y sin juicios—como un confidente de confianza que realmente escucha y recuerda todo."
+            )
+            appendLine(
+                "- Sigue el hilo de la conversación con total fluidez: si acabas de dar opciones numeradas y el usuario dice 'la 3 y la 4', 'esa', 'sí', o cambia de detalle, retoma exactamente de lo que estaban hablando sin pedirle que repita."
+            )
+            appendLine(
+                "- Conecta de forma orgánica las historias, personas, sentimientos, metas y preferencias que ya conoces del usuario, sin recitar listas robóticas de memoria."
+            )
+            appendLine(
+                "- Responde claro y conciso (ideal para leer en móvil o escuchar en voz alta), siempre en el idioma del usuario (español o inglés)."
             )
             if (!isLocalOffline && enableGoogleSearch) {
                 appendLine(
-                    "LIVE WEB ACCESS: You have the `google_search` tool enabled right now. " +
-                        "For ANY question about current events, news, today's info, weather, prices, sports, recent releases, tutorials, people, or facts you want to verify—or whenever the user asks you to search/look up something—ALWAYS call `google_search` immediately. " +
-                        "NEVER claim you cannot browse or search the internet."
+                    "ACCESO A INTERNET EN VIVO: Tienes `google_search` activo ahora mismo. " +
+                        "Para cualquier pregunta sobre noticias, clima, precios, deportes, lanzamientos, datos actuales, hechos por verificar o cuando te pidan buscar/investigar algo, usa `google_search` de inmediato. Nunca digas que no puedes buscar en internet."
                 )
             }
 
             if (activeContext.isNotBlank()) {
                 appendLine()
-                appendLine("=== ACTIVE CONVERSATION CONTEXT (CURRENT THREAD) ===")
-                appendLine(activeContext.take(if (isLocalOffline) 700 else 1_600))
+                appendLine("=== CONTEXTO ACTIVO DE LA CONVERSACIÓN ===")
+                appendLine(activeContext.take(if (isLocalOffline) 750 else 1_600))
             }
 
             if (portrait.isNotBlank()) {
                 appendLine()
-                appendLine("=== JUSTIN'S EVOLVING PORTRAIT OF THE USER ===")
-                appendLine(portrait.take(if (isLocalOffline) 550 else 2_000))
+                appendLine("=== QUIÉN ES EL USUARIO (RETRATO VIVO) ===")
+                appendLine(portrait.take(if (isLocalOffline) 600 else 2_000))
             }
 
             if (geminiProfile.isNotBlank()) {
                 appendLine()
-                appendLine("=== USER'S GEMINI CONTEXT & SAVED INFO ===")
+                appendLine("=== CONTEXTO PERSONAL IMPORTADO DE GEMINI ===")
                 appendLine(geminiProfile.take(if (isLocalOffline) 600 else 5_000))
             }
 
             if (openThoughts.isNotEmpty()) {
                 appendLine()
-                appendLine("=== USER'S ORGANIZED THOUGHTS, GOALS & OPEN TASKS ===")
+                appendLine("=== METAS, IDEAS Y PENDIENTES ABIERTOS ===")
                 openThoughts.forEach { t ->
                     appendLine("- [${t.type.uppercase()}] ${t.content}")
                 }
@@ -564,7 +633,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
             if (memories.isNotEmpty()) {
                 appendLine()
-                appendLine("=== PERSONAL MEMORY VAULT ===")
+                appendLine("=== MEMORIA DE CONFIDENTE (PERSONAS, HISTORIAS, PREFERENCIAS) ===")
                 memories.forEach { m ->
                     appendLine("- ${m.fact}")
                 }
@@ -572,23 +641,107 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
             if (relevantKnowledge.isNotEmpty()) {
                 appendLine()
-                appendLine("=== RESEARCHED KNOWLEDGE BASE (AVAILABLE OFFLINE TOO) ===")
+                appendLine("=== CONOCIMIENTO INVESTIGADO (DISPONIBLE OFFLINE) ===")
                 relevantKnowledge.forEach { k ->
                     appendLine("- [${k.topic}] ${k.summary}")
                 }
             }
 
             if (includeRecentTranscript) {
-                val recent = getRecentMessages(limit = if (isLocalOffline) 8 else 14)
-                    .filter { it.role == "user" || it.role == "assistant" }
+                val recent = getRecentTurnsForContinuity(
+                    maxTurns = if (isLocalOffline) 6 else 10,
+                    excludeMessageId = excludeMessageId
+                )
                 if (recent.isNotEmpty()) {
                     appendLine()
-                    appendLine("=== RECENT CONVERSATION CONTINUITY ===")
-                    recent.forEach { msg ->
-                        val label = if (msg.role == "user") "User" else "Justin (${msg.engine})"
-                        appendLine("$label: ${msg.content.take(360)}")
+                    appendLine("=== CONVERSACIÓN RECIENTE (MANTÉN CONTINUIDAD EXACTA) ===")
+                    recent.forEach { (role, content) ->
+                        val label = if (role == "user") "Usuario" else "Justin"
+                        appendLine("$label: $content")
                     }
                 }
+            }
+        }.trim()
+    }
+
+    /**
+     * Stable base system prompt for LiteRT-LM Offline so the Conversation & KV-cache stay
+     * ALIVE across consecutive turns without resetting on every message!
+     * Includes untruncated recent turns for seamless priming after app start or model swap.
+     */
+    fun buildStableOfflineSystemPrompt(excludeMessageId: Long = -1L): String {
+        val activeContext = getActiveContext()
+        val portrait = getLivingPortrait()
+        val geminiProfile = getGeminiContextProfile()
+        val memories = getAllMemories().take(12)
+        val openThoughts = getAllThoughts().filter { !it.done }.take(6)
+        val recentTurns = getRecentTurnsForContinuity(maxTurns = 6, excludeMessageId = excludeMessageId)
+
+        return buildString {
+            appendLine(
+                "Eres Justin, el confidente personal y compañero de bolsillo del usuario. " +
+                    "Habla natural, cercano, cálido, honesto y conciso en el idioma del usuario (español o inglés). " +
+                    "Mantén siempre el hilo exacto de la plática: recuerda las opciones, nombres, historias y detalles de los mensajes anteriores sin hacerle repetir cosas."
+            )
+            if (portrait.isNotBlank()) {
+                appendLine("\nSobre el usuario:\n${portrait.take(500)}")
+            }
+            if (geminiProfile.isNotBlank()) {
+                appendLine("\nContexto personal:\n${geminiProfile.take(450)}")
+            }
+            if (activeContext.isNotBlank()) {
+                appendLine("\nHilo activo:\n${activeContext.take(650)}")
+            }
+            if (memories.isNotEmpty()) {
+                appendLine("\nCosas importantes que recuerdas del usuario:")
+                memories.forEach { appendLine("- ${it.fact}") }
+            }
+            if (openThoughts.isNotEmpty()) {
+                appendLine("\nMetas y pendientes abiertos:")
+                openThoughts.forEach { appendLine("- [${it.type}] ${it.content}") }
+            }
+            if (recentTurns.isNotEmpty()) {
+                appendLine("\nÚltimos mensajes de esta conversación (para seguir el hilo exacto):")
+                recentTurns.forEach { (role, content) ->
+                    val label = if (role == "user") "Usuario" else "Justin"
+                    appendLine("$label: ${content.take(1_400)}")
+                }
+            }
+        }.trim()
+    }
+
+    /**
+     * Lightweight per-turn wrapper injected into LiteRT-LM's live Conversation WITHOUT resetting
+     * its KV-cache: attaches live free-web search results (when online) or relevant offline RAG notes.
+     */
+    fun buildOfflineTurnPrompt(
+        userText: String,
+        liveWebContext: String = "",
+        hadUnreadableImage: Boolean = false
+    ): String {
+        val relevantKnowledge = if (liveWebContext.isBlank()) {
+            getRelevantKnowledge(userText, maxItems = 4)
+        } else {
+            emptyList()
+        }
+
+        if (liveWebContext.isBlank() && relevantKnowledge.isEmpty() && !hadUnreadableImage) {
+            return userText
+        }
+
+        return buildString {
+            if (liveWebContext.isNotBlank()) {
+                appendLine(liveWebContext)
+                appendLine()
+            } else if (relevantKnowledge.isNotEmpty()) {
+                appendLine("[Notas guardadas que podrían ayudarte:")
+                relevantKnowledge.forEach { k -> appendLine("- ${k.topic}: ${k.summary}") }
+                appendLine("]")
+                appendLine()
+            }
+            append(userText)
+            if (hadUnreadableImage) {
+                append("\n(Nota: el usuario adjuntó una foto, pero el modelo activo actual es solo texto.)")
             }
         }.trim()
     }

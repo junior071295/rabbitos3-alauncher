@@ -1,5 +1,6 @@
 package com.rabbitos3.launcher.ai
 
+import android.content.Context
 import com.rabbitos3.launcher.data.AiRoutingMode
 import com.rabbitos3.launcher.data.ChatMessage
 import com.rabbitos3.launcher.data.KnowledgeItem
@@ -33,21 +34,25 @@ data class AssistantUiState(
     val isThinking: Boolean = false,
     val isDistillingKnowledge: Boolean = false,
     val activeSearchQueries: List<String> = emptyList(),
+    val activeRoutingHint: String = "",
     val streamingReply: String = "",
     val streamingEngine: String = "gemini",
     val errorBanner: String? = null
 )
 
 class AssistantCoordinator(
+    private val appContext: Context,
     private val memoryDb: LocalMemoryDb,
     private val prefs: LauncherPrefs,
     private val geminiClient: GeminiInteractionsClient,
     val localEngine: LocalLiteRtEngine,
-    private val voiceController: VoiceController
+    private val modelDownloadManager: ModelDownloadManager,
+    private val voiceController: VoiceController,
+    private val freeWebResearcher: FreeWebResearcher = FreeWebResearcher()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val learningEngine = BackgroundLearningEngine(memoryDb, prefs, geminiClient)
+    val learningEngine = BackgroundLearningEngine(memoryDb, prefs, geminiClient, freeWebResearcher)
 
     private val _state = MutableStateFlow(AssistantUiState())
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
@@ -90,9 +95,7 @@ class AssistantCoordinator(
             memoryDb.clearActiveContext()
             prefs.update { it.copy(lastGeminiInteractionId = null) }
             refreshFromDb()
-            localEngine.resetConversation(
-                memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = false)
-            )
+            localEngine.resetConversation(memoryDb.buildStableOfflineSystemPrompt())
         }
     }
 
@@ -101,9 +104,7 @@ class AssistantCoordinator(
             memoryDb.setGeminiContextProfile(text)
             refreshFromDb()
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = true) }
-            localEngine.resetConversation(
-                memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
-            )
+            localEngine.resetConversation(memoryDb.buildStableOfflineSystemPrompt())
         }
     }
 
@@ -111,9 +112,7 @@ class AssistantCoordinator(
         scope.launch(Dispatchers.IO) {
             if (memoryDb.addMemory(fact, category, "manual") > 0L) {
                 refreshFromDb()
-                localEngine.resetConversation(
-                    memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
-                )
+                localEngine.resetConversation(memoryDb.buildStableOfflineSystemPrompt())
             }
         }
     }
@@ -178,14 +177,17 @@ class AssistantCoordinator(
 
     fun runSilentIdleResearchIfDue(hasInternet: Boolean) {
         val cfg = prefs.config.value
-        if (!hasInternet || cfg.geminiApiKey.isBlank()) return
+        if (!hasInternet) return
 
         scope.launch {
-            // First, consolidate any offline conversations that happened while disconnected
-            learningEngine.consolidatePendingOfflineTurns {
-                refreshFromDb()
+            // 1. Consolidate any un-analyzed offline chats when Gemini key is available
+            if (cfg.geminiApiKey.isNotBlank()) {
+                learningEngine.consolidatePendingOfflineTurns {
+                    refreshFromDb()
+                }
             }
 
+            // 2. Proactive web research (works BOTH with Gemini Google Search AND 100% free without API key!)
             if (!cfg.autoLearnOfflineKnowledge) return@launch
             val lastRun = learningEngine.activity.value.lastRunAtMs
             val elapsedMs = System.currentTimeMillis() - lastRun
@@ -199,7 +201,7 @@ class AssistantCoordinator(
 
     fun refreshPersonalAdvice(hasInternet: Boolean, onDone: (String?) -> Unit) {
         if (!hasInternet) {
-            onDone("Conéctate a Wi-Fi para actualizar consejos con Gemini.")
+            onDone("Conéctate a Wi-Fi para actualizar consejos.")
             return
         }
         scope.launch {
@@ -227,14 +229,13 @@ class AssistantCoordinator(
         scope.launch(Dispatchers.IO) {
             memoryDb.clearMessages()
             prefs.update { it.copy(lastGeminiInteractionId = null, pendingOfflineSync = false) }
-            localEngine.resetConversation(
-                memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = false)
-            )
+            localEngine.resetConversation(memoryDb.buildStableOfflineSystemPrompt())
             _state.update {
                 it.copy(
                     messages = emptyList(),
                     activeContext = "",
                     activeSearchQueries = emptyList(),
+                    activeRoutingHint = "",
                     streamingReply = "",
                     errorBanner = null
                 )
@@ -251,7 +252,14 @@ class AssistantCoordinator(
         activeGenerationJob = null
         localEngine.cancelGeneration()
         voiceController.stopSpeaking()
-        _state.update { it.copy(isThinking = false, activeSearchQueries = emptyList(), streamingReply = "") }
+        _state.update {
+            it.copy(
+                isThinking = false,
+                activeSearchQueries = emptyList(),
+                activeRoutingHint = "",
+                streamingReply = ""
+            )
+        }
     }
 
     fun sendUserMessage(
@@ -291,11 +299,13 @@ class AssistantCoordinator(
                 engine = "user",
                 imagePath = imageFile?.absolutePath
             )
-            withContext(Dispatchers.IO) { memoryDb.addMessage(userMsg) }
+            val userMsgId = withContext(Dispatchers.IO) { memoryDb.addMessage(userMsg) }
             refreshFromDb()
 
             val hasApiKey = config.geminiApiKey.isNotBlank()
-            val hasLocalModel = config.localModelPath.isNotBlank() && File(config.localModelPath).exists()
+            val installedModels = modelDownloadManager.listInstalledModels()
+            val hasAnyLocalModel = installedModels.isNotEmpty() ||
+                (config.localModelPath.isNotBlank() && File(config.localModelPath).exists())
 
             val useCloud: Boolean = when (config.routingMode) {
                 AiRoutingMode.CLOUD_ONLY -> true
@@ -314,18 +324,23 @@ class AssistantCoordinator(
                 }
                 if (!hasApiKey) {
                     saveAssistantReply(
-                        "Agrega tu Gemini API key en Ajustes → Gemini Cloud (o descarga un modelo local para conversar offline).",
+                        "Agrega tu Gemini API key en Ajustes → Gemini Cloud (o descarga un modelo local para conversar 100% gratis).",
                         engine = "system",
                         savedMemories = explicitSaved
                     )
                     return@launch
                 }
-                runGeminiCloud(text, imageFile, explicitSaved)
+                runGeminiCloud(
+                    text = text,
+                    userMsgId = userMsgId,
+                    imageFile = imageFile,
+                    explicitSavedMemories = explicitSaved
+                )
             } else {
-                if (!hasLocalModel) {
+                if (!hasAnyLocalModel) {
                     val hint = if (explicitSaved.isNotEmpty()) {
                         "Guardado en memoria local: \"${explicitSaved.first()}\". " +
-                            "Para conversar offline, descarga Qwen3 0.6B (~600 MB) en Ajustes → IA Offline."
+                            "Para conversar localmente, descarga Qwen3 0.6B (~600 MB) en Ajustes → IA Offline."
                     } else if (!hasInternet) {
                         "Sin internet y sin modelo offline todavía. Conéctate a Wi-Fi y descarga Qwen3 0.6B (~600 MB) en Ajustes → IA Offline."
                     } else {
@@ -336,8 +351,10 @@ class AssistantCoordinator(
                 }
                 runLocalOffline(
                     text = text,
-                    hadImage = imageFile != null,
+                    userMsgId = userMsgId,
+                    imageFile = imageFile,
                     hasInternet = hasInternet,
+                    installedModels = installedModels,
                     explicitSavedMemories = explicitSaved
                 )
             }
@@ -346,192 +363,233 @@ class AssistantCoordinator(
 
     private suspend fun runGeminiCloud(
         text: String,
+        userMsgId: Long,
         imageFile: File?,
         explicitSavedMemories: List<String>
     ) {
         val config = prefs.config.value
-        val needsTranscriptSync = config.pendingOfflineSync || config.lastGeminiInteractionId == null
-        val prevId = if (config.pendingOfflineSync) null else config.lastGeminiInteractionId
 
-        val systemPrompt = withContext(Dispatchers.IO) {
-            memoryDb.buildUnifiedSystemPrompt(
+        // Always build stateless structured multi-turn history (last 14 turns, last 4 UNTRUNCATED!)
+        // so Gemini NEVER forgets option lists ("la opción 3 y la 4") or recent context across retries/switches!
+        val (systemPrompt, priorTurns) = withContext(Dispatchers.IO) {
+            val sys = memoryDb.buildUnifiedSystemPrompt(
                 userQuery = text,
                 isLocalOffline = false,
-                includeRecentTranscript = needsTranscriptSync,
-                enableGoogleSearch = config.enableGoogleSearch
+                includeRecentTranscript = false,
+                enableGoogleSearch = config.enableGoogleSearch,
+                excludeMessageId = userMsgId
             )
+            val turns = memoryDb.getRecentTurnsForContinuity(
+                maxTurns = 14,
+                excludeMessageId = userMsgId
+            )
+            sys to turns
         }
 
         _state.update {
             it.copy(
                 isThinking = true,
                 activeSearchQueries = emptyList(),
+                activeRoutingHint = "",
                 streamingReply = "",
                 streamingEngine = "gemini",
                 errorBanner = null
             )
         }
 
-        var attemptPrevId = prevId
-        var retriedWithoutPrevId = false
+        val rawBuilder = StringBuilder()
+        val executedQueries = LinkedHashSet<String>()
+        val citedSources = LinkedHashSet<String>()
+        var didSearch = false
+        var capturedId: String? = null
+        var fatalError: String? = null
 
-        while (true) {
-            val rawBuilder = StringBuilder()
-            val executedQueries = LinkedHashSet<String>()
-            val citedSources = LinkedHashSet<String>()
-            var didSearch = false
-            var capturedId: String? = null
-            var retryNeeded = false
-            var fatalError: String? = null
-
-            geminiClient.streamInteraction(
-                apiKey = config.geminiApiKey,
-                model = config.geminiModel,
-                userText = text,
-                systemInstruction = systemPrompt,
-                previousInteractionId = attemptPrevId,
-                imageFile = imageFile,
-                enableGoogleSearch = config.enableGoogleSearch
-            ).collect { event ->
-                when (event) {
-                    is GeminiStreamEvent.InteractionCreated -> capturedId = event.interactionId
-                    is GeminiStreamEvent.SearchActivity -> {
-                        didSearch = true
-                        if (event.queries.isNotEmpty()) {
-                            executedQueries.addAll(event.queries)
-                        }
-                        _state.update {
-                            it.copy(
-                                activeSearchQueries = if (executedQueries.isNotEmpty()) {
-                                    executedQueries.toList()
-                                } else {
-                                    listOf("consultando Google...")
-                                }
-                            )
-                        }
+        geminiClient.streamInteraction(
+            apiKey = config.geminiApiKey,
+            model = config.geminiModel,
+            userText = text,
+            systemInstruction = systemPrompt,
+            previousInteractionId = null,
+            conversationHistory = priorTurns,
+            imageFile = imageFile,
+            enableGoogleSearch = config.enableGoogleSearch
+        ).collect { event ->
+            when (event) {
+                is GeminiStreamEvent.InteractionCreated -> capturedId = event.interactionId
+                is GeminiStreamEvent.SearchActivity -> {
+                    didSearch = true
+                    if (event.queries.isNotEmpty()) {
+                        executedQueries.addAll(event.queries)
                     }
-                    is GeminiStreamEvent.SearchCitations -> {
-                        citedSources.addAll(event.sources)
-                    }
-                    is GeminiStreamEvent.TextDelta -> {
-                        rawBuilder.append(event.text)
-                        _state.update { it.copy(streamingReply = rawBuilder.toString()) }
-                    }
-                    is GeminiStreamEvent.Completed -> {
-                        if (!event.interactionId.isNullOrBlank()) capturedId = event.interactionId
-                    }
-                    is GeminiStreamEvent.Error -> {
-                        if (event.isInvalidPreviousId && !retriedWithoutPrevId) {
-                            retryNeeded = true
-                        } else {
-                            fatalError = event.message
-                        }
+                    _state.update {
+                        it.copy(
+                            activeSearchQueries = if (executedQueries.isNotEmpty()) {
+                                executedQueries.toList()
+                            } else {
+                                listOf("consultando Google...")
+                            }
+                        )
                     }
                 }
-            }
-
-            if (retryNeeded) {
-                retriedWithoutPrevId = true
-                attemptPrevId = null
-                prefs.update { it.copy(lastGeminiInteractionId = null) }
-                _state.update { it.copy(streamingReply = "", activeSearchQueries = emptyList()) }
-                continue
-            }
-
-            if (fatalError != null) {
-                _state.update {
-                    it.copy(
-                        isThinking = false,
-                        activeSearchQueries = emptyList(),
-                        streamingReply = "",
-                        errorBanner = fatalError
-                    )
+                is GeminiStreamEvent.SearchCitations -> {
+                    citedSources.addAll(event.sources)
                 }
-                return
+                is GeminiStreamEvent.TextDelta -> {
+                    rawBuilder.append(event.text)
+                    _state.update { it.copy(streamingReply = rawBuilder.toString()) }
+                }
+                is GeminiStreamEvent.Completed -> {
+                    if (!event.interactionId.isNullOrBlank()) capturedId = event.interactionId
+                }
+                is GeminiStreamEvent.Error -> {
+                    fatalError = event.message
+                }
             }
+        }
 
-            val reply = rawBuilder.toString().trim().ifBlank { "(sin respuesta)" }
-            prefs.update {
+        if (fatalError != null) {
+            _state.update {
                 it.copy(
-                    lastGeminiInteractionId = capturedId ?: it.lastGeminiInteractionId,
-                    pendingOfflineSync = false
-                )
-            }
-
-            // Build visible Google Search badge(s) for the saved message bubble
-            val searchBadges = buildList {
-                if (didSearch || executedQueries.isNotEmpty() || citedSources.isNotEmpty()) {
-                    val qPart = executedQueries.firstOrNull()?.take(48)
-                    val srcPart = citedSources.take(2).joinToString(", ")
-                    val badge = buildString {
-                        append("Google Search")
-                        if (!qPart.isNullOrBlank()) append(": $qPart")
-                        if (srcPart.isNotBlank()) append(" ($srcPart)")
-                    }
-                    add(badge)
-                }
-            }
-
-            val assistantMsgId = saveAssistantReply(
-                reply = reply,
-                engine = "gemini",
-                hasInternet = true,
-                savedMemories = explicitSavedMemories,
-                learnedKnowledge = searchBadges
-            )
-
-            // Always run Justin's per-turn context & memory consolidation after every online chat!
-            scope.launch {
-                learningEngine.reflectAndAnticipate(
-                    userText = text,
-                    assistantReply = reply,
-                    assistantMessageId = assistantMsgId,
-                    onDbUpdated = { refreshFromDb() }
+                    isThinking = false,
+                    activeSearchQueries = emptyList(),
+                    activeRoutingHint = "",
+                    streamingReply = "",
+                    errorBanner = fatalError
                 )
             }
             return
+        }
+
+        val reply = rawBuilder.toString().trim().ifBlank { "(sin respuesta)" }
+        prefs.update {
+            it.copy(
+                lastGeminiInteractionId = capturedId ?: it.lastGeminiInteractionId,
+                pendingOfflineSync = false
+            )
+        }
+
+        val searchBadges = buildList {
+            if (didSearch || executedQueries.isNotEmpty() || citedSources.isNotEmpty()) {
+                val qPart = executedQueries.firstOrNull()?.take(48)
+                val srcPart = citedSources.take(2).joinToString(", ")
+                val badge = buildString {
+                    append("Google Search")
+                    if (!qPart.isNullOrBlank()) append(": $qPart")
+                    if (srcPart.isNotBlank()) append(" ($srcPart)")
+                }
+                add(badge)
+            }
+        }
+
+        val assistantMsgId = saveAssistantReply(
+            reply = reply,
+            engine = "gemini",
+            hasInternet = true,
+            savedMemories = explicitSavedMemories,
+            learnedKnowledge = searchBadges
+        )
+
+        scope.launch {
+            learningEngine.reflectAndAnticipate(
+                userText = text,
+                assistantReply = reply,
+                assistantMessageId = assistantMsgId,
+                onDbUpdated = { refreshFromDb() }
+            )
         }
     }
 
     private suspend fun runLocalOffline(
         text: String,
-        hadImage: Boolean,
+        userMsgId: Long,
+        imageFile: File?,
         hasInternet: Boolean,
+        installedModels: List<File>,
         explicitSavedMemories: List<String>
     ) {
         val config = prefs.config.value
-        val systemPrompt = withContext(Dispatchers.IO) {
-            memoryDb.buildUnifiedSystemPrompt(
-                userQuery = text,
-                isLocalOffline = true,
-                includeRecentTranscript = true,
-                enableGoogleSearch = false
+
+        // 1. Multi-model smart router: select the best installed .litertlm model for this turn & available RAM
+        val decision = LocalModelRouter.selectModelForTurn(
+            context = appContext,
+            installedModels = installedModels,
+            configuredModelPath = config.localModelPath,
+            currentlyLoadedPath = localEngine.currentLoadedModelPath,
+            autoRouteEnabled = config.autoRouteLocalModels,
+            userText = text,
+            hasImage = imageFile != null
+        )
+
+        if (decision == null) {
+            saveAssistantReply(
+                "No se encontró ningún modelo local válido. Descarga uno en Ajustes → IA Offline.",
+                engine = "system",
+                savedMemories = explicitSavedMemories
             )
+            return
         }
 
         _state.update {
             it.copy(
                 isThinking = true,
                 activeSearchQueries = emptyList(),
+                activeRoutingHint = "${decision.tierLabel} · ${decision.reason}",
                 streamingReply = "",
                 streamingEngine = "local",
                 errorBanner = null
             )
         }
 
-        val effectivePrompt = if (hadImage) {
-            "$text\n(Nota: el usuario adjuntó una foto, pero estás en modo offline solo texto.)"
-        } else {
-            text
+        // 2. Free live internet access for offline models when Wi-Fi is available!
+        var liveWebContext = ""
+        val webBadges = mutableListOf<String>()
+        if (hasInternet && config.enableFreeWebForOffline && freeWebResearcher.shouldSearchWeb(text)) {
+            val cleanQuery = freeWebResearcher.buildCleanQuery(text)
+            _state.update { it.copy(activeSearchQueries = listOf(cleanQuery)) }
+            val webRes = freeWebResearcher.searchLiveWeb(text)
+            if (webRes.hasResults) {
+                liveWebContext = webRes.toCompactPromptContext(maxChars = 1_300)
+                val srcLabel = webRes.sources.take(2).joinToString(", ")
+                webBadges.add(
+                    buildString {
+                        append("Google Search (Web gratis): ${webRes.query.take(44)}")
+                        if (srcLabel.isNotBlank()) append(" ($srcLabel)")
+                    }
+                )
+                // Also save top fact into Offline Knowledge Base for future offline use!
+                withContext(Dispatchers.IO) {
+                    webRes.snippets.firstOrNull()?.let { top ->
+                        memoryDb.addKnowledge(
+                            topic = webRes.query.take(45),
+                            summary = "${top.title}: ${top.body}".take(210),
+                            source = "free_web_live"
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Build stable system prompt (keeps LiteRT-LM Conversation & KV-cache ALIVE across turns!)
+        val (stableSystemPrompt, turnPrompt) = withContext(Dispatchers.IO) {
+            val sys = memoryDb.buildStableOfflineSystemPrompt(excludeMessageId = userMsgId)
+            val prompt = memoryDb.buildOfflineTurnPrompt(
+                userText = text.ifBlank { "Describe lo que ves en esta foto." },
+                liveWebContext = liveWebContext,
+                hadUnreadableImage = imageFile != null && !decision.supportsVision
+            )
+            sys to prompt
         }
 
         val buffer = StringBuilder()
         val result = try {
             localEngine.generateStreaming(
-                modelPath = config.localModelPath,
+                modelPath = decision.modelFile.absolutePath,
                 acceleratorMode = config.acceleratorMode,
-                systemInstruction = systemPrompt,
-                prompt = effectivePrompt,
+                stableSystemInstruction = stableSystemPrompt,
+                turnPrompt = turnPrompt,
+                supportsVision = decision.supportsVision,
+                tierLabel = decision.tierLabel,
+                imageFile = if (decision.supportsVision) imageFile else null,
                 onToken = { piece ->
                     buffer.append(piece)
                     _state.update { it.copy(streamingReply = cleanThinkingTags(buffer.toString())) }
@@ -544,22 +602,39 @@ class AssistantCoordinator(
         result.fold(
             onSuccess = { full ->
                 val cleaned = cleanThinkingTags(full).ifBlank { "(sin respuesta)" }
-                withContext(Dispatchers.IO) {
-                    memoryDb.appendOfflineContextNote(text, cleaned)
+                // Instant 100% offline Confidente memory & interest extraction!
+                val (localSavedMems, _) = withContext(Dispatchers.IO) {
+                    memoryDb.extractOfflineConfidenteLearnings(text, cleaned)
                 }
                 prefs.update { it.copy(pendingOfflineSync = true) }
-                saveAssistantReply(
+
+                val allSavedMems = (explicitSavedMemories + localSavedMems).distinct()
+                val assistantMsgId = saveAssistantReply(
                     reply = cleaned,
                     engine = "local",
                     hasInternet = hasInternet,
-                    savedMemories = explicitSavedMemories
+                    savedMemories = allSavedMems,
+                    learnedKnowledge = webBadges
                 )
+
+                // If Wi-Fi is connected, also run background learning (Gemini deep reflection or Free Web research!)
+                if (hasInternet) {
+                    scope.launch {
+                        learningEngine.reflectAndAnticipate(
+                            userText = text,
+                            assistantReply = cleaned,
+                            assistantMessageId = assistantMsgId,
+                            onDbUpdated = { refreshFromDb() }
+                        )
+                    }
+                }
             },
             onFailure = { err ->
                 _state.update {
                     it.copy(
                         isThinking = false,
                         activeSearchQueries = emptyList(),
+                        activeRoutingHint = "",
                         streamingReply = "",
                         errorBanner = err.message ?: "Error del motor offline"
                     )
@@ -587,6 +662,7 @@ class AssistantCoordinator(
             it.copy(
                 isThinking = false,
                 activeSearchQueries = emptyList(),
+                activeRoutingHint = "",
                 streamingReply = ""
             )
         }

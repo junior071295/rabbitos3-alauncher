@@ -706,6 +706,32 @@ fun JustinSettingsOverlay(
 
                     ExpressiveDivider()
 
+                    ExpressiveToggleRow(
+                        title = "Router automático multi-modelo",
+                        subtitle = "Si descargas varios modelos, Justin elige el mejor según la tarea, fotos y RAM libre",
+                        checked = config.autoRouteLocalModels,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(autoRouteLocalModels = enabled) }
+                        },
+                        icon = Icons.Rounded.AutoAwesome
+                    )
+
+                    ExpressiveDivider()
+
+                    ExpressiveToggleRow(
+                        title = "Internet gratis para IA local",
+                        subtitle = "Permite a los modelos offline buscar en la web (clima, noticias, Wikipedia) cuando hay Wi-Fi, sin API key",
+                        checked = config.enableFreeWebForOffline,
+                        onCheckedChange = { enabled ->
+                            tick()
+                            onUpdateConfig { it.copy(enableFreeWebForOffline = enabled) }
+                        },
+                        icon = Icons.Rounded.Search
+                    )
+
+                    ExpressiveDivider()
+
                     if (installedModels.isNotEmpty()) {
                         Column(
                             modifier = Modifier
@@ -714,13 +740,24 @@ fun JustinSettingsOverlay(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Modelos instalados",
+                                text = if (config.autoRouteLocalModels && installedModels.size > 1) {
+                                    "Modelos instalados (${installedModels.size} · selección automática activa)"
+                                } else {
+                                    "Modelos instalados"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = cs.onSurfaceVariant
                             )
                             installedModels.forEach { file ->
                                 val selected = config.localModelPath == file.absolutePath
                                 val sizeMb = file.length() / (1024f * 1024f)
+                                val cap = remember(file.absolutePath) {
+                                    com.rabbitos3.launcher.ai.LocalModelRouter.classify(file)
+                                }
+                                val tierText = buildString {
+                                    append(cap.tier.label)
+                                    if (cap.supportsVision) append(" · Visión")
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
@@ -742,7 +779,13 @@ fun JustinSettingsOverlay(
                                                 color = if (selected) cs.onPrimaryContainer else cs.onSurface
                                             )
                                             Text(
-                                                text = String.format(Locale.US, "%.0f MB · %s", sizeMb, if (selected) "ACTIVO" else "toca para usar"),
+                                                text = String.format(
+                                                    Locale.US,
+                                                    "%.0f MB · %s · %s",
+                                                    sizeMb,
+                                                    tierText,
+                                                    if (selected) "PRINCIPAL" else "listo para router"
+                                                ),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.75f) else cs.onSurfaceVariant
                                             )

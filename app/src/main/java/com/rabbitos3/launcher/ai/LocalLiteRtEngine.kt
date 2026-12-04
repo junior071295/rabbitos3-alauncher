@@ -2,6 +2,7 @@ package com.rabbitos3.launcher.ai
 
 import android.content.Context
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -30,7 +31,9 @@ data class LocalEngineStatus(
     val isLoading: Boolean = false,
     val isGenerating: Boolean = false,
     val loadedModelName: String? = null,
+    val loadedModelPath: String? = null,
     val activeBackend: String = "CPU",
+    val activeTierLabel: String = "",
     val loadTimeMs: Long = 0L,
     val error: String? = null
 )
@@ -42,14 +45,13 @@ private data class BackendCandidate(
 
 /**
  * Thread-safe owner for Google LiteRT-LM on-device offline LLM execution.
- * Automatically adapts to host hardware via HardwareProfiler using an NPU -> GPU -> CPU cascade:
- * - Isolated per-vendor NPU dispatch (Google Tensor / Qualcomm Hexagon HTP) with zero library collisions
- * - OpenCL GPU acceleration when available
- * - XNNPack CPU fallback guaranteed on every device (including Pixel 4a / LineageOS)
- *
- * Strictly enforces LiteRT-LM lifecycle mandates:
- * - Single dedicated background executor for initialize, sendMessageAsync, cancelProcess, and close
- * - Close Conversation before Engine, each exactly once
+ * Key features:
+ * - Preserves the live `Conversation` & KV-cache across turns so follow-ups like
+ *   "la opción 3 y la 4" stay 100% fluid, fast, and natural (only rolls over smoothly
+ *   when switching models, clearing chat, or nearing the token limit).
+ * - Adapts automatically to host hardware (NPU -> GPU OpenCL -> CPU XNNPack) via HardwareProfiler.
+ * - Supports offline vision (`Content.ImageFile`) on multimodal Gemma 4 `.litertlm` models with
+ *   safe text-only fallback.
  */
 class LocalLiteRtEngine(private val context: Context) {
 
@@ -64,15 +66,20 @@ class LocalLiteRtEngine(private val context: Context) {
     private var conversation: Conversation? = null
     private var loadedModelPath: String? = null
     private var loadedAccelMode: AcceleratorMode? = null
-    private var lastSystemInstruction: String = ""
+    private var loadedSupportsVision: Boolean = false
 
     private val _status = MutableStateFlow(LocalEngineStatus())
     val status: StateFlow<LocalEngineStatus> = _status.asStateFlow()
 
+    val currentLoadedModelPath: String?
+        get() = _status.value.loadedModelPath
+
     suspend fun ensureLoaded(
         modelPath: String,
         acceleratorMode: AcceleratorMode,
-        systemInstruction: String
+        stableSystemInstruction: String,
+        supportsVision: Boolean = false,
+        tierLabel: String = ""
     ): Result<Unit> = withContext(dispatcher) {
         mutex.withLock {
             val file = File(modelPath)
@@ -82,15 +89,26 @@ class LocalLiteRtEngine(private val context: Context) {
                 )
             }
 
+            // Keep the live Conversation & KV-cache warm across turns!
+            // Only recreate if model/accelerator changed, conversation is null, or context window is near full.
             if (engine != null && loadedModelPath == modelPath && loadedAccelMode == acceleratorMode) {
-                if (conversation == null || lastSystemInstruction != systemInstruction) {
-                    recreateConversationLocked(systemInstruction)
+                val conv = conversation
+                val tokenCount = runCatching { conv?.getTokenCount() ?: 0 }.getOrDefault(0)
+                if (conv == null || !conv.isAlive || tokenCount >= CONTEXT_ROLLOVER_TOKENS) {
+                    recreateConversationLocked(stableSystemInstruction)
+                }
+                if (tierLabel.isNotBlank()) {
+                    _status.update { it.copy(activeTierLabel = tierLabel) }
                 }
                 return@withLock Result.success(Unit)
             }
 
             releaseLocked()
-            _status.value = LocalEngineStatus(isLoading = true, loadedModelName = file.name)
+            _status.value = LocalEngineStatus(
+                isLoading = true,
+                loadedModelName = file.name,
+                activeTierLabel = tierLabel
+            )
 
             val cacheDir = File(context.cacheDir, "litert_cache").apply { mkdirs() }.absolutePath
             val candidates = buildBackendCascade(acceleratorMode, file.name)
@@ -98,21 +116,53 @@ class LocalLiteRtEngine(private val context: Context) {
 
             var initializedEngine: Engine? = null
             var chosenLabel = "CPU"
+            var visionReady = false
             var lastFailure: Throwable? = null
 
             for ((index, candidate) in candidates.withIndex()) {
-                val attempt = runCatching {
-                    val cfg = EngineConfig(
-                        modelPath = modelPath,
-                        backend = candidate.createBackend(),
-                        cacheDir = cacheDir
-                    )
-                    val candidateEngine = Engine(cfg)
-                    candidateEngine.initialize()
-                    candidateEngine
+                // If model supports vision, try initializing with visionBackend first, then fall back to text-only
+                val attempt = if (supportsVision) {
+                    runCatching {
+                        val visionBackend = if (hardwareProfile.hasOpenClGpu) Backend.GPU() else Backend.CPU()
+                        val cfg = EngineConfig(
+                            modelPath = modelPath,
+                            backend = candidate.createBackend(),
+                            visionBackend = visionBackend,
+                            maxNumTokens = MAX_NUM_TOKENS,
+                            cacheDir = cacheDir
+                        )
+                        val candidateEngine = Engine(cfg)
+                        candidateEngine.initialize()
+                        candidateEngine to true
+                    }.recoverCatching {
+                        val cfg = EngineConfig(
+                            modelPath = modelPath,
+                            backend = candidate.createBackend(),
+                            maxNumTokens = MAX_NUM_TOKENS,
+                            cacheDir = cacheDir
+                        )
+                        val candidateEngine = Engine(cfg)
+                        candidateEngine.initialize()
+                        candidateEngine to false
+                    }
+                } else {
+                    runCatching {
+                        val cfg = EngineConfig(
+                            modelPath = modelPath,
+                            backend = candidate.createBackend(),
+                            maxNumTokens = MAX_NUM_TOKENS,
+                            cacheDir = cacheDir
+                        )
+                        val candidateEngine = Engine(cfg)
+                        candidateEngine.initialize()
+                        candidateEngine to false
+                    }
                 }
+
                 if (attempt.isSuccess) {
-                    initializedEngine = attempt.getOrNull()
+                    val (eng, hasVis) = attempt.getOrNull()!!
+                    initializedEngine = eng
+                    visionReady = hasVis
                     chosenLabel = if (index == 0) candidate.label else "${candidate.label} (fallback)"
                     break
                 } else {
@@ -125,13 +175,16 @@ class LocalLiteRtEngine(private val context: Context) {
                 engine = readyEngine
                 loadedModelPath = modelPath
                 loadedAccelMode = acceleratorMode
-                recreateConversationLocked(systemInstruction)
+                loadedSupportsVision = visionReady
+                recreateConversationLocked(stableSystemInstruction)
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 _status.value = LocalEngineStatus(
                     isLoaded = true,
                     isLoading = false,
                     loadedModelName = file.name,
+                    loadedModelPath = modelPath,
                     activeBackend = chosenLabel,
+                    activeTierLabel = tierLabel,
                     loadTimeMs = elapsed
                 )
                 Result.success(Unit)
@@ -140,6 +193,7 @@ class LocalLiteRtEngine(private val context: Context) {
                 conversation = null
                 loadedModelPath = null
                 loadedAccelMode = null
+                loadedSupportsVision = false
                 val err = lastFailure ?: IllegalStateException("No se pudo inicializar el motor offline")
                 _status.value = LocalEngineStatus(
                     isLoaded = false,
@@ -201,23 +255,31 @@ class LocalLiteRtEngine(private val context: Context) {
             ConversationConfig(
                 systemInstruction = Contents.of(systemInstruction),
                 samplerConfig = SamplerConfig(
-                    topK = 32,
+                    topK = 36,
                     topP = 0.92,
-                    temperature = 0.7
+                    temperature = 0.72
                 )
             )
         )
-        lastSystemInstruction = systemInstruction
     }
 
     suspend fun generateStreaming(
         modelPath: String,
         acceleratorMode: AcceleratorMode,
-        systemInstruction: String,
-        prompt: String,
+        stableSystemInstruction: String,
+        turnPrompt: String,
+        supportsVision: Boolean = false,
+        tierLabel: String = "",
+        imageFile: File? = null,
         onToken: (String) -> Unit
     ): Result<String> = withContext(dispatcher) {
-        val loadRes = ensureLoaded(modelPath, acceleratorMode, systemInstruction)
+        val loadRes = ensureLoaded(
+            modelPath = modelPath,
+            acceleratorMode = acceleratorMode,
+            stableSystemInstruction = stableSystemInstruction,
+            supportsVision = supportsVision,
+            tierLabel = tierLabel
+        )
         if (loadRes.isFailure) {
             return@withContext Result.failure(loadRes.exceptionOrNull()!!)
         }
@@ -230,7 +292,17 @@ class LocalLiteRtEngine(private val context: Context) {
             val fullReply = StringBuilder()
 
             try {
-                conv.sendMessageAsync(prompt).collect { chunk ->
+                val flow = if (imageFile != null && imageFile.exists() && loadedSupportsVision) {
+                    val contents = Contents.of(
+                        Content.ImageFile(imageFile.absolutePath),
+                        Content.Text(turnPrompt)
+                    )
+                    conv.sendMessageAsync(contents)
+                } else {
+                    conv.sendMessageAsync(turnPrompt)
+                }
+
+                flow.collect { chunk ->
                     val piece = chunk.toString()
                     if (piece.isNotEmpty()) {
                         fullReply.append(piece)
@@ -242,6 +314,12 @@ class LocalLiteRtEngine(private val context: Context) {
                 runCatching { conv.cancelProcess() }
                 throw e
             } catch (e: Exception) {
+                // If context overflowed unexpectedly, reset conversation cleanly so next turn recovers
+                if (e.message?.contains("token", ignoreCase = true) == true ||
+                    e.message?.contains("context", ignoreCase = true) == true
+                ) {
+                    runCatching { recreateConversationLocked(stableSystemInstruction) }
+                }
                 _status.update { it.copy(error = e.message) }
                 Result.failure(e)
             } finally {
@@ -280,7 +358,7 @@ class LocalLiteRtEngine(private val context: Context) {
         engine = null
         loadedModelPath = null
         loadedAccelMode = null
-        lastSystemInstruction = ""
+        loadedSupportsVision = false
         _status.value = LocalEngineStatus()
     }
 
@@ -294,5 +372,10 @@ class LocalLiteRtEngine(private val context: Context) {
             scope.cancel()
             executor.shutdown()
         }
+    }
+
+    private companion object {
+        const val MAX_NUM_TOKENS = 4096
+        const val CONTEXT_ROLLOVER_TOKENS = 3100
     }
 }

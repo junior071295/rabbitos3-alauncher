@@ -48,6 +48,8 @@ data class LauncherConfig(
     val localModelPath: String = "",
     val acceleratorMode: AcceleratorMode = AcceleratorMode.AUTO,
     val autoPreloadLocalModel: Boolean = true,
+    val autoRouteLocalModels: Boolean = true,
+    val enableFreeWebForOffline: Boolean = true,
     val hfToken: String = "",
     val autoLearnOfflineKnowledge: Boolean = true,
     val studyTopics: String = "noticias recientes, tecnología e IA, ciencia y trucos útiles",
@@ -142,6 +144,8 @@ class LauncherPrefs(context: Context) {
             localModelPath = prefs.getString(KEY_LOCAL_MODEL_PATH, "") ?: "",
             acceleratorMode = accelMode,
             autoPreloadLocalModel = prefs.getBoolean(KEY_AUTO_PRELOAD_LOCAL, true),
+            autoRouteLocalModels = prefs.getBoolean(KEY_AUTO_ROUTE_LOCAL, true),
+            enableFreeWebForOffline = prefs.getBoolean(KEY_FREE_WEB_OFFLINE, true),
             hfToken = prefs.getString(KEY_HF_TOKEN, "") ?: "",
             autoLearnOfflineKnowledge = prefs.getBoolean(KEY_AUTO_LEARN, true),
             studyTopics = prefs.getString(
@@ -182,6 +186,8 @@ class LauncherPrefs(context: Context) {
             .putString(KEY_LOCAL_MODEL_PATH, next.localModelPath)
             .putString(KEY_ACCELERATOR_MODE, next.acceleratorMode.name)
             .putBoolean(KEY_AUTO_PRELOAD_LOCAL, next.autoPreloadLocalModel)
+            .putBoolean(KEY_AUTO_ROUTE_LOCAL, next.autoRouteLocalModels)
+            .putBoolean(KEY_FREE_WEB_OFFLINE, next.enableFreeWebForOffline)
             .putString(KEY_HF_TOKEN, next.hfToken)
             .putBoolean(KEY_AUTO_LEARN, next.autoLearnOfflineKnowledge)
             .putString(KEY_STUDY_TOPICS, next.studyTopics)
@@ -214,6 +220,8 @@ class LauncherPrefs(context: Context) {
         const val KEY_LOCAL_MODEL_PATH = "local_model_path"
         const val KEY_ACCELERATOR_MODE = "local_accelerator_mode"
         const val KEY_AUTO_PRELOAD_LOCAL = "auto_preload_local_model"
+        const val KEY_AUTO_ROUTE_LOCAL = "auto_route_local_models"
+        const val KEY_FREE_WEB_OFFLINE = "enable_free_web_for_offline"
         const val KEY_HF_TOKEN = "hf_token"
         const val KEY_AUTO_LEARN = "auto_learn_offline_knowledge"
         const val KEY_STUDY_TOPICS = "study_topics"

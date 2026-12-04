@@ -155,10 +155,12 @@ class MainActivity : ComponentActivity() {
             handleSendMessage(spokenText)
         }
         coordinator = AssistantCoordinator(
+            appContext = applicationContext,
             memoryDb = memoryDb,
             prefs = launcherPrefs,
             geminiClient = geminiClient,
             localEngine = localEngine,
+            modelDownloadManager = modelDownloadManager,
             voiceController = voiceController
         )
         shakeDetector = ShakeDetector(this) {
@@ -241,10 +243,18 @@ class MainActivity : ComponentActivity() {
                         !localStatus.isLoading
                     ) {
                         delay(800L)
+                        val file = File(config.localModelPath)
+                        val cap = com.rabbitos3.launcher.ai.LocalModelRouter.classify(file)
                         val sysPrompt = withContext(Dispatchers.IO) {
-                            memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
+                            memoryDb.buildStableOfflineSystemPrompt()
                         }
-                        localEngine.ensureLoaded(config.localModelPath, config.acceleratorMode, sysPrompt)
+                        localEngine.ensureLoaded(
+                            modelPath = config.localModelPath,
+                            acceleratorMode = config.acceleratorMode,
+                            stableSystemInstruction = sysPrompt,
+                            supportsVision = cap.supportsVision,
+                            tierLabel = cap.tier.label
+                        )
                     }
                 }
 
@@ -461,10 +471,18 @@ class MainActivity : ComponentActivity() {
                             onPreloadLocalModel = {
                                 lifecycleScope.launch {
                                     val cfg = launcherPrefs.config.value
+                                    val file = File(cfg.localModelPath)
+                                    val cap = com.rabbitos3.launcher.ai.LocalModelRouter.classify(file)
                                     val sysPrompt = withContext(Dispatchers.IO) {
-                                        memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = true)
+                                        memoryDb.buildStableOfflineSystemPrompt()
                                     }
-                                    localEngine.ensureLoaded(cfg.localModelPath, cfg.acceleratorMode, sysPrompt)
+                                    localEngine.ensureLoaded(
+                                        modelPath = cfg.localModelPath,
+                                        acceleratorMode = cfg.acceleratorMode,
+                                        stableSystemInstruction = sysPrompt,
+                                        supportsVision = cap.supportsVision,
+                                        tierLabel = cap.tier.label
+                                    )
                                 }
                             },
                             onUnloadLocalModel = {

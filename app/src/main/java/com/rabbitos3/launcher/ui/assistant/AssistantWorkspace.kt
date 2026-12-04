@@ -117,10 +117,12 @@ fun AssistantWorkspace(
         voiceState.isListening -> "Escuchando... toca o suelta para enviar"
         localStatus.isLoading -> "Cargando modelo local (${localStatus.loadedModelName ?: "LiteRT"})..."
         uiState.isThinking -> when {
-            uiState.streamingEngine == "local" ->
-                "Pensando en local (${localStatus.activeBackend}) · sin internet"
             uiState.activeSearchQueries.isNotEmpty() ->
-                "Buscando en Google: ${uiState.activeSearchQueries.last().take(36)}..."
+                "Buscando en internet: ${uiState.activeSearchQueries.last().take(36)}..."
+            uiState.streamingEngine == "local" -> {
+                val hint = uiState.activeRoutingHint.takeIf { it.isNotBlank() } ?: localStatus.activeBackend
+                "Pensando en local ($hint)..."
+            }
             else ->
                 "Pensando con ${config.geminiModel}..."
         }
