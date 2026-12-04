@@ -381,6 +381,7 @@ class MainActivity : ComponentActivity() {
                         exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 10 })
                     ) {
                         MemoryVaultOverlay(
+                            activeContext = assistantState.activeContext,
                             geminiContext = assistantState.geminiContext,
                             livingPortrait = assistantState.livingPortrait,
                             dailyAdvice = assistantState.dailyAdvice,
@@ -391,6 +392,7 @@ class MainActivity : ComponentActivity() {
                             studyTopics = config.studyTopics,
                             isDistillingKnowledge = assistantState.isDistillingKnowledge || learningState.isActive,
                             isOnline = snapshot.hasInternet,
+                            onClearActiveContext = { coordinator.clearActiveContext() },
                             onSaveGeminiContext = { coordinator.updateGeminiContext(it) },
                             onAddThought = { type, content -> coordinator.addManualThought(type, content) },
                             onToggleThoughtDone = { id, done -> coordinator.toggleThoughtDone(id, done) },

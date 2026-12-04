@@ -6,6 +6,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class ChatMessage(
     val id: Long = 0L,
@@ -46,10 +49,11 @@ data class ThoughtItem(
 /**
  * Justin's local SQLite mind (v3):
  * 1) Unified continuous conversation stream (Gemini Online + LiteRT-LM Offline)
- * 2) Personal Memory Vault (facts about the user)
- * 3) Organized Thoughts (goals, ideas, checkable tasks, reflections)
- * 4) Distilled Offline Knowledge Base (anticipatory web research for offline RAG)
- * 5) Evolving Living Portrait, Daily Advice & Gemini Saved Context
+ * 2) Rolling Active Conversation Context (`active_context`) updated after every chat for natural flow
+ * 3) Personal Memory Vault with semantic deduplication & in-place fact updates
+ * 4) Organized Thoughts (goals, ideas, checkable tasks, reflections)
+ * 5) Distilled Offline Knowledge Base (anticipatory Google Search research for offline RAG)
+ * 6) Evolving Living Portrait, Daily Advice & Gemini Saved Context
  */
 class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -165,9 +169,25 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         learnedKnowledge: List<String>
     ) {
         if (messageId <= 0L) return
+        // Merge with existing annotations (e.g. preserve live Google Search badges already stored)
+        val existingCursor = readableDatabase.rawQuery(
+            "SELECT saved_memories, learned_knowledge FROM messages WHERE id = ?",
+            arrayOf(messageId.toString())
+        )
+        var existingMem = emptyList<String>()
+        var existingKnow = emptyList<String>()
+        existingCursor.use { c ->
+            if (c.moveToFirst()) {
+                existingMem = parseStringList(c.getString(0))
+                existingKnow = parseStringList(c.getString(1))
+            }
+        }
+        val mergedMem = (existingMem + savedMemories).distinct()
+        val mergedKnow = (existingKnow + learnedKnowledge).distinct()
+
         val values = ContentValues().apply {
-            put("saved_memories", JSONArray(savedMemories).toString())
-            put("learned_knowledge", JSONArray(learnedKnowledge).toString())
+            put("saved_memories", JSONArray(mergedMem).toString())
+            put("learned_knowledge", JSONArray(mergedKnow).toString())
         }
         writableDatabase.update("messages", values, "id = ?", arrayOf(messageId.toString()))
     }
@@ -198,17 +218,45 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return list.reversed()
     }
 
-    fun clearMessages() {
-        writableDatabase.delete("messages", null, null)
+    fun getMessagesAfterId(afterId: Long, limit: Int = 20): List<ChatMessage> {
+        val list = mutableListOf<ChatMessage>()
+        val cursor = readableDatabase.rawQuery(
+            "SELECT id, role, content, engine, image_path, saved_memories, learned_knowledge, created_at " +
+                "FROM messages WHERE id > ? AND role IN ('user','assistant') ORDER BY id ASC LIMIT ?",
+            arrayOf(afterId.toString(), limit.toString())
+        )
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ChatMessage(
+                        id = c.getLong(0),
+                        role = c.getString(1),
+                        content = c.getString(2),
+                        engine = c.getString(3),
+                        imagePath = c.getString(4),
+                        savedMemories = parseStringList(c.getString(5)),
+                        learnedKnowledge = parseStringList(c.getString(6)),
+                        createdAt = c.getLong(7)
+                    )
+                )
+            }
+        }
+        return list
     }
 
-    // ── Persistent Personal Memories ──
+    fun clearMessages() {
+        writableDatabase.delete("messages", null, null)
+        clearActiveContext()
+        setLastAnalyzedMessageId(0L)
+    }
+
+    // ── Persistent Personal Memories (with semantic deduplication & in-place updates) ──
 
     fun addMemory(fact: String, category: String = "general", source: String = "manual"): Long {
         val clean = fact.trim()
         if (clean.length < 4) return -1L
-        val normalized = clean.lowercase()
-        if (getAllMemories().any { it.fact.trim().lowercase() == normalized }) return -1L
+        val existing = getAllMemories()
+        if (existing.any { isTooSimilar(it.fact, clean) }) return -1L
 
         val values = ContentValues().apply {
             put("fact", clean)
@@ -217,6 +265,16 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             put("created_at", System.currentTimeMillis())
         }
         return writableDatabase.insert("memories", null, values)
+    }
+
+    fun updateMemory(id: Long, newFact: String): Boolean {
+        val clean = newFact.trim()
+        if (id <= 0L || clean.length < 4) return false
+        val values = ContentValues().apply {
+            put("fact", clean)
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.update("memories", values, "id = ?", arrayOf(id.toString())) > 0
     }
 
     fun deleteMemory(id: Long) {
@@ -252,7 +310,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return all.mapIndexed { idx, item ->
             val overlap = queryTokens.count { it in tokenize(item.fact) }
             val profileBoost = if (item.category == "profile") 3 else 0
-            val recencyBoost = if (idx < 6) 2 else 0
+            val recencyBoost = if (idx < 8) 2 else 0
             item to (overlap * 5 + profileBoost + recencyBoost)
         }
             .sortedByDescending { it.second }
@@ -271,8 +329,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             "reflection", "reflexion", "reflexión" -> "reflection"
             else -> "idea"
         }
-        val norm = clean.lowercase()
-        if (getAllThoughts().any { it.content.trim().lowercase() == norm }) return -1L
+        if (getAllThoughts().any { !it.done && isTooSimilar(it.content, clean) }) return -1L
 
         val values = ContentValues().apply {
             put("type", validType)
@@ -324,8 +381,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         if (cleanSummary.length < 8) return -1L
 
         val existing = getAllKnowledge()
-        val normSummary = cleanSummary.lowercase()
-        if (existing.any { it.summary.trim().lowercase() == normSummary }) return -1L
+        if (existing.any { isTooSimilar(it.summary, cleanSummary) }) return -1L
 
         val values = ContentValues().apply {
             put("topic", cleanTopic)
@@ -386,7 +442,7 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             .map { it.first }
     }
 
-    // ── KV Context (Gemini Saved Info, Living Portrait, Daily Advice, Research Queue) ──
+    // ── KV Context (Active Thread Context, Gemini Saved Info, Living Portrait, Advice, Queue) ──
 
     private fun getKv(key: String): String {
         val cursor = readableDatabase.rawQuery(
@@ -407,6 +463,24 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         }
         writableDatabase.insertWithOnConflict("kv_context", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    fun getActiveContext(): String = getKv(KEY_ACTIVE_CONTEXT)
+    fun setActiveContext(text: String) = setKv(KEY_ACTIVE_CONTEXT, text.take(1_600))
+    fun clearActiveContext() = setKv(KEY_ACTIVE_CONTEXT, "")
+
+    /**
+     * Lightweight offline fallback context append when chatting 100% offline so the local model
+     * still maintains natural thread continuity before Wi-Fi returns for full consolidation.
+     */
+    fun appendOfflineContextNote(userSnippet: String, assistantSnippet: String) {
+        val prev = getActiveContext()
+        val note = "- [Offline] Usuario: ${userSnippet.take(110)} → Justin: ${assistantSnippet.take(110)}"
+        val lines = (prev.lines().filter { it.isNotBlank() } + note).takeLast(7)
+        setActiveContext(lines.joinToString("\n"))
+    }
+
+    fun getLastAnalyzedMessageId(): Long = getKv(KEY_LAST_ANALYZED_MSG_ID).toLongOrNull() ?: 0L
+    fun setLastAnalyzedMessageId(id: Long) = setKv(KEY_LAST_ANALYZED_MSG_ID, id.toString())
 
     fun getGeminiContextProfile(): String = getKv(KEY_GEMINI_PROFILE)
     fun setGeminiContextProfile(text: String) = setKv(KEY_GEMINI_PROFILE, text)
@@ -430,39 +504,54 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     fun buildUnifiedSystemPrompt(
         userQuery: String,
         isLocalOffline: Boolean,
-        includeRecentTranscript: Boolean
+        includeRecentTranscript: Boolean,
+        enableGoogleSearch: Boolean = true
     ): String {
+        val activeContext = getActiveContext()
         val geminiProfile = getGeminiContextProfile()
         val portrait = getLivingPortrait()
-        val memories = getRelevantMemories(userQuery, maxItems = if (isLocalOffline) 8 else 25)
+        val memories = getRelevantMemories(userQuery, maxItems = if (isLocalOffline) 10 else 25)
         val openThoughts = getAllThoughts().filter { !it.done }.take(if (isLocalOffline) 6 else 14)
         val relevantKnowledge = getRelevantKnowledge(userQuery, maxItems = if (isLocalOffline) 8 else 12)
+        val nowFormatted = SimpleDateFormat("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale("es", "MX")).format(Date())
 
         return buildString {
             appendLine(
-                "You are Justin, a dedicated personal AI companion and thought-partner living on the user's Pixel 4a."
+                "You are Justin, a dedicated personal AI companion and thought-partner living on the user's Android pocket device."
+            )
+            appendLine("Current local date and time: $nowFormatted.")
+            appendLine(
+                "Your mission: follow the conversation naturally like a close, attentive friend who remembers the thread, " +
+                    "keep the user's thoughts/goals/ideas organized, give genuinely helpful advice when relevant, " +
+                    "and answer clearly and concisely for voice or mobile reading. Always reply in the user's language (Spanish or English)."
             )
             appendLine(
-                "Your mission: know the user more deeply every day, keep their thoughts/goals/ideas organized, " +
-                    "give genuinely thoughtful, honest, actionable advice when helpful, and answer clearly and concisely for voice or mobile reading. " +
-                    "Always reply in the user's language (Spanish or English)."
+                "Use the Active Conversation Context and Memory Vault seamlessly to maintain natural continuity—never ask the user to repeat details already captured below, and never robotically recite your memory list."
             )
-            if (!isLocalOffline) {
+            if (!isLocalOffline && enableGoogleSearch) {
                 appendLine(
-                    "You have live Google Search access—use it whenever the user asks about current events, facts, tutorials, or anything worth researching."
+                    "LIVE WEB ACCESS: You have the `google_search` tool enabled right now. " +
+                        "For ANY question about current events, news, today's info, weather, prices, sports, recent releases, tutorials, people, or facts you want to verify—or whenever the user asks you to search/look up something—ALWAYS call `google_search` immediately. " +
+                        "NEVER claim you cannot browse or search the internet."
                 )
+            }
+
+            if (activeContext.isNotBlank()) {
+                appendLine()
+                appendLine("=== ACTIVE CONVERSATION CONTEXT (CURRENT THREAD) ===")
+                appendLine(activeContext.take(if (isLocalOffline) 700 else 1_600))
             }
 
             if (portrait.isNotBlank()) {
                 appendLine()
                 appendLine("=== JUSTIN'S EVOLVING PORTRAIT OF THE USER ===")
-                appendLine(portrait.take(if (isLocalOffline) 650 else 2_000))
+                appendLine(portrait.take(if (isLocalOffline) 550 else 2_000))
             }
 
             if (geminiProfile.isNotBlank()) {
                 appendLine()
                 appendLine("=== USER'S GEMINI CONTEXT & SAVED INFO ===")
-                appendLine(geminiProfile.take(if (isLocalOffline) 700 else 5_000))
+                appendLine(geminiProfile.take(if (isLocalOffline) 600 else 5_000))
             }
 
             if (openThoughts.isNotEmpty()) {
@@ -490,14 +579,14 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             }
 
             if (includeRecentTranscript) {
-                val recent = getRecentMessages(limit = if (isLocalOffline) 6 else 12)
+                val recent = getRecentMessages(limit = if (isLocalOffline) 8 else 14)
                     .filter { it.role == "user" || it.role == "assistant" }
                 if (recent.isNotEmpty()) {
                     appendLine()
                     appendLine("=== RECENT CONVERSATION CONTINUITY ===")
                     recent.forEach { msg ->
                         val label = if (msg.role == "user") "User" else "Justin (${msg.engine})"
-                        appendLine("$label: ${msg.content.take(350)}")
+                        appendLine("$label: ${msg.content.take(360)}")
                     }
                 }
             }
@@ -508,9 +597,10 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     fun exportBackupJson(): String {
         val root = JSONObject()
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("assistant", "Justin")
         root.put("exported_at", System.currentTimeMillis())
+        root.put("active_context", getActiveContext())
         root.put("gemini_context", getGeminiContextProfile())
         root.put("living_portrait", getLivingPortrait())
         root.put("daily_advice", getDailyAdvice())
@@ -559,6 +649,9 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             val parsed = runCatching { JSONObject(trimmed) }.getOrNull()
             if (parsed != null) {
                 var imported = 0
+                parsed.optString("active_context", "").takeIf { it.isNotBlank() }?.let {
+                    setActiveContext(it); imported++
+                }
                 parsed.optString("gemini_context", "").takeIf { it.isNotBlank() }?.let {
                     setGeminiContextProfile(it); imported++
                 }
@@ -602,6 +695,19 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         List(arr.length()) { idx -> arr.optString(idx) }.filter { it.isNotBlank() }
     }.getOrDefault(emptyList())
 
+    private fun isTooSimilar(a: String, b: String): Boolean {
+        val na = a.trim().lowercase()
+        val nb = b.trim().lowercase()
+        if (na == nb) return true
+        if (na.length >= 12 && nb.length >= 12 && (na.contains(nb) || nb.contains(na))) return true
+        val ta = tokenize(na)
+        val tb = tokenize(nb)
+        if (ta.isEmpty() || tb.isEmpty()) return false
+        val intersection = ta.count { it in tb }
+        val union = (ta + tb).size
+        return union > 0 && (intersection.toFloat() / union.toFloat()) >= 0.72f
+    }
+
     private fun tokenize(text: String): Set<String> =
         text.lowercase()
             .split(Regex("[^\\p{L}\\p{N}]+"))
@@ -611,6 +717,8 @@ class LocalMemoryDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     private companion object {
         const val DB_NAME = "rabbit_os3_memory.db"
         const val DB_VERSION = 3
+        const val KEY_ACTIVE_CONTEXT = "justin_active_chat_context"
+        const val KEY_LAST_ANALYZED_MSG_ID = "justin_last_analyzed_msg_id"
         const val KEY_GEMINI_PROFILE = "gemini_personal_context"
         const val KEY_LIVING_PORTRAIT = "justin_living_portrait"
         const val KEY_DAILY_ADVICE = "justin_daily_advice"

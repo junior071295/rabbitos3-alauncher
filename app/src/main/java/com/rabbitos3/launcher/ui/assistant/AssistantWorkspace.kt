@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -115,10 +116,13 @@ fun AssistantWorkspace(
     val statusSubtitle = when {
         voiceState.isListening -> "Escuchando... toca o suelta para enviar"
         localStatus.isLoading -> "Cargando modelo local (${localStatus.loadedModelName ?: "LiteRT"})..."
-        uiState.isThinking -> if (uiState.streamingEngine == "local") {
-            "Pensando en local (${localStatus.activeBackend}) · sin internet"
-        } else {
-            "Pensando e investigando con ${config.geminiModel}..."
+        uiState.isThinking -> when {
+            uiState.streamingEngine == "local" ->
+                "Pensando en local (${localStatus.activeBackend}) · sin internet"
+            uiState.activeSearchQueries.isNotEmpty() ->
+                "Buscando en Google: ${uiState.activeSearchQueries.last().take(36)}..."
+            else ->
+                "Pensando con ${config.geminiModel}..."
         }
         voiceState.isSynthesizingNeural -> "Generando voz natural (${voiceState.activeVoiceEngine})..."
         voiceState.isSpeaking -> if (voiceState.activeVoiceEngine.isNotBlank()) {
@@ -308,7 +312,8 @@ fun AssistantWorkspace(
                         item(key = "streaming") {
                             ExpressiveStreamingBubble(
                                 text = uiState.streamingReply,
-                                engine = uiState.streamingEngine
+                                engine = uiState.streamingEngine,
+                                searchQueries = uiState.activeSearchQueries
                             )
                         }
                     }
@@ -629,9 +634,16 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                 if (message.learnedKnowledge.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     message.learnedKnowledge.forEach { item ->
+                        val isWebSearch = item.startsWith("Google Search", ignoreCase = true)
+                        val containerColor = if (isWebSearch) {
+                            cs.primaryContainer.copy(alpha = 0.8f)
+                        } else {
+                            cs.tertiaryContainer.copy(alpha = 0.75f)
+                        }
+                        val contentColor = if (isWebSearch) cs.onPrimaryContainer else cs.onTertiaryContainer
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = cs.tertiaryContainer.copy(alpha = 0.75f),
+                            color = containerColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp)
@@ -641,16 +653,16 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoStories,
+                                    imageVector = if (isWebSearch) Icons.Rounded.Search else Icons.Rounded.AutoStories,
                                     contentDescription = null,
-                                    tint = cs.onTertiaryContainer,
+                                    tint = contentColor,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Offline: $item",
+                                    text = if (isWebSearch) item else "Offline: $item",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = cs.onTertiaryContainer,
+                                    color = contentColor,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -664,7 +676,11 @@ private fun ExpressiveMessageBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun ExpressiveStreamingBubble(text: String, engine: String) {
+private fun ExpressiveStreamingBubble(
+    text: String,
+    engine: String,
+    searchQueries: List<String> = emptyList()
+) {
     val cs = MaterialTheme.colorScheme
     val isLocal = engine == "local"
     Surface(
@@ -674,12 +690,45 @@ private fun ExpressiveStreamingBubble(text: String, engine: String) {
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) {
             Text(
-                text = if (isLocal) "Justin · Offline · escribiendo..." else "Justin · Gemini · escribiendo...",
+                text = when {
+                    isLocal -> "Justin · Offline · escribiendo..."
+                    searchQueries.isNotEmpty() -> "Justin · Gemini · buscando en internet..."
+                    else -> "Justin · Gemini · escribiendo..."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = if (isLocal) cs.tertiary else cs.primary,
                 modifier = Modifier.padding(bottom = 6.dp)
             )
+            if (searchQueries.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.primaryContainer.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = cs.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Google: ${searchQueries.last()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
             Text(
                 text = if (text.isBlank()) "▌" else "$text ▌",
                 style = MaterialTheme.typography.bodyLarge,

@@ -26,11 +26,13 @@ data class AssistantUiState(
     val knowledge: List<KnowledgeItem> = emptyList(),
     val thoughts: List<ThoughtItem> = emptyList(),
     val anticipatedTopics: List<String> = emptyList(),
+    val activeContext: String = "",
     val geminiContext: String = "",
     val livingPortrait: String = "",
     val dailyAdvice: String = "",
     val isThinking: Boolean = false,
     val isDistillingKnowledge: Boolean = false,
+    val activeSearchQueries: List<String> = emptyList(),
     val streamingReply: String = "",
     val streamingEngine: String = "gemini",
     val errorBanner: String? = null
@@ -63,6 +65,7 @@ class AssistantCoordinator(
             val knows = memoryDb.getAllKnowledge()
             val thoughts = memoryDb.getAllThoughts()
             val topics = memoryDb.getAnticipatedTopics()
+            val activeCtx = memoryDb.getActiveContext()
             val ctx = memoryDb.getGeminiContextProfile()
             val portrait = memoryDb.getLivingPortrait()
             val advice = memoryDb.getDailyAdvice()
@@ -73,11 +76,23 @@ class AssistantCoordinator(
                     knowledge = knows,
                     thoughts = thoughts,
                     anticipatedTopics = topics,
+                    activeContext = activeCtx,
                     geminiContext = ctx,
                     livingPortrait = portrait,
                     dailyAdvice = advice
                 )
             }
+        }
+    }
+
+    fun clearActiveContext() {
+        scope.launch(Dispatchers.IO) {
+            memoryDb.clearActiveContext()
+            prefs.update { it.copy(lastGeminiInteractionId = null) }
+            refreshFromDb()
+            localEngine.resetConversation(
+                memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = false)
+            )
         }
     }
 
@@ -163,12 +178,19 @@ class AssistantCoordinator(
 
     fun runSilentIdleResearchIfDue(hasInternet: Boolean) {
         val cfg = prefs.config.value
-        if (!hasInternet || !cfg.autoLearnOfflineKnowledge || cfg.geminiApiKey.isBlank()) return
-        val lastRun = learningEngine.activity.value.lastRunAtMs
-        val elapsedMs = System.currentTimeMillis() - lastRun
-        if (elapsedMs < IDLE_RESEARCH_INTERVAL_MS && lastRun > 0L) return
+        if (!hasInternet || cfg.geminiApiKey.isBlank()) return
 
         scope.launch {
+            // First, consolidate any offline conversations that happened while disconnected
+            learningEngine.consolidatePendingOfflineTurns {
+                refreshFromDb()
+            }
+
+            if (!cfg.autoLearnOfflineKnowledge) return@launch
+            val lastRun = learningEngine.activity.value.lastRunAtMs
+            val elapsedMs = System.currentTimeMillis() - lastRun
+            if (elapsedMs < IDLE_RESEARCH_INTERVAL_MS && lastRun > 0L) return@launch
+
             learningEngine.runProactiveWebResearch(explicitTopics = null) {
                 refreshFromDb()
             }
@@ -208,7 +230,15 @@ class AssistantCoordinator(
             localEngine.resetConversation(
                 memoryDb.buildUnifiedSystemPrompt("", isLocalOffline = true, includeRecentTranscript = false)
             )
-            _state.update { it.copy(messages = emptyList(), streamingReply = "", errorBanner = null) }
+            _state.update {
+                it.copy(
+                    messages = emptyList(),
+                    activeContext = "",
+                    activeSearchQueries = emptyList(),
+                    streamingReply = "",
+                    errorBanner = null
+                )
+            }
         }
     }
 
@@ -221,7 +251,7 @@ class AssistantCoordinator(
         activeGenerationJob = null
         localEngine.cancelGeneration()
         voiceController.stopSpeaking()
-        _state.update { it.copy(isThinking = false, streamingReply = "") }
+        _state.update { it.copy(isThinking = false, activeSearchQueries = emptyList(), streamingReply = "") }
     }
 
     fun sendUserMessage(
@@ -327,13 +357,15 @@ class AssistantCoordinator(
             memoryDb.buildUnifiedSystemPrompt(
                 userQuery = text,
                 isLocalOffline = false,
-                includeRecentTranscript = needsTranscriptSync
+                includeRecentTranscript = needsTranscriptSync,
+                enableGoogleSearch = config.enableGoogleSearch
             )
         }
 
         _state.update {
             it.copy(
                 isThinking = true,
+                activeSearchQueries = emptyList(),
                 streamingReply = "",
                 streamingEngine = "gemini",
                 errorBanner = null
@@ -345,6 +377,9 @@ class AssistantCoordinator(
 
         while (true) {
             val rawBuilder = StringBuilder()
+            val executedQueries = LinkedHashSet<String>()
+            val citedSources = LinkedHashSet<String>()
+            var didSearch = false
             var capturedId: String? = null
             var retryNeeded = false
             var fatalError: String? = null
@@ -360,6 +395,24 @@ class AssistantCoordinator(
             ).collect { event ->
                 when (event) {
                     is GeminiStreamEvent.InteractionCreated -> capturedId = event.interactionId
+                    is GeminiStreamEvent.SearchActivity -> {
+                        didSearch = true
+                        if (event.queries.isNotEmpty()) {
+                            executedQueries.addAll(event.queries)
+                        }
+                        _state.update {
+                            it.copy(
+                                activeSearchQueries = if (executedQueries.isNotEmpty()) {
+                                    executedQueries.toList()
+                                } else {
+                                    listOf("consultando Google...")
+                                }
+                            )
+                        }
+                    }
+                    is GeminiStreamEvent.SearchCitations -> {
+                        citedSources.addAll(event.sources)
+                    }
                     is GeminiStreamEvent.TextDelta -> {
                         rawBuilder.append(event.text)
                         _state.update { it.copy(streamingReply = rawBuilder.toString()) }
@@ -381,12 +434,19 @@ class AssistantCoordinator(
                 retriedWithoutPrevId = true
                 attemptPrevId = null
                 prefs.update { it.copy(lastGeminiInteractionId = null) }
-                _state.update { it.copy(streamingReply = "") }
+                _state.update { it.copy(streamingReply = "", activeSearchQueries = emptyList()) }
                 continue
             }
 
             if (fatalError != null) {
-                _state.update { it.copy(isThinking = false, streamingReply = "", errorBanner = fatalError) }
+                _state.update {
+                    it.copy(
+                        isThinking = false,
+                        activeSearchQueries = emptyList(),
+                        streamingReply = "",
+                        errorBanner = fatalError
+                    )
+                }
                 return
             }
 
@@ -398,23 +458,36 @@ class AssistantCoordinator(
                 )
             }
 
+            // Build visible Google Search badge(s) for the saved message bubble
+            val searchBadges = buildList {
+                if (didSearch || executedQueries.isNotEmpty() || citedSources.isNotEmpty()) {
+                    val qPart = executedQueries.firstOrNull()?.take(48)
+                    val srcPart = citedSources.take(2).joinToString(", ")
+                    val badge = buildString {
+                        append("Google Search")
+                        if (!qPart.isNullOrBlank()) append(": $qPart")
+                        if (srcPart.isNotBlank()) append(" ($srcPart)")
+                    }
+                    add(badge)
+                }
+            }
+
             val assistantMsgId = saveAssistantReply(
                 reply = reply,
                 engine = "gemini",
                 hasInternet = true,
-                savedMemories = explicitSavedMemories
+                savedMemories = explicitSavedMemories,
+                learnedKnowledge = searchBadges
             )
 
-            // Launch Justin's autonomous post-turn reflection + thought organization + anticipatory Google Search!
-            if (config.autoLearnOfflineKnowledge) {
-                scope.launch {
-                    learningEngine.reflectAndAnticipate(
-                        userText = text,
-                        assistantReply = reply,
-                        assistantMessageId = assistantMsgId,
-                        onDbUpdated = { refreshFromDb() }
-                    )
-                }
+            // Always run Justin's per-turn context & memory consolidation after every online chat!
+            scope.launch {
+                learningEngine.reflectAndAnticipate(
+                    userText = text,
+                    assistantReply = reply,
+                    assistantMessageId = assistantMsgId,
+                    onDbUpdated = { refreshFromDb() }
+                )
             }
             return
         }
@@ -431,13 +504,15 @@ class AssistantCoordinator(
             memoryDb.buildUnifiedSystemPrompt(
                 userQuery = text,
                 isLocalOffline = true,
-                includeRecentTranscript = true
+                includeRecentTranscript = true,
+                enableGoogleSearch = false
             )
         }
 
         _state.update {
             it.copy(
                 isThinking = true,
+                activeSearchQueries = emptyList(),
                 streamingReply = "",
                 streamingEngine = "local",
                 errorBanner = null
@@ -469,6 +544,9 @@ class AssistantCoordinator(
         result.fold(
             onSuccess = { full ->
                 val cleaned = cleanThinkingTags(full).ifBlank { "(sin respuesta)" }
+                withContext(Dispatchers.IO) {
+                    memoryDb.appendOfflineContextNote(text, cleaned)
+                }
                 prefs.update { it.copy(pendingOfflineSync = true) }
                 saveAssistantReply(
                     reply = cleaned,
@@ -481,6 +559,7 @@ class AssistantCoordinator(
                 _state.update {
                     it.copy(
                         isThinking = false,
+                        activeSearchQueries = emptyList(),
                         streamingReply = "",
                         errorBanner = err.message ?: "Error del motor offline"
                     )
@@ -504,7 +583,13 @@ class AssistantCoordinator(
             learnedKnowledge = learnedKnowledge
         )
         val insertedId = withContext(Dispatchers.IO) { memoryDb.addMessage(msg) }
-        _state.update { it.copy(isThinking = false, streamingReply = "") }
+        _state.update {
+            it.copy(
+                isThinking = false,
+                activeSearchQueries = emptyList(),
+                streamingReply = ""
+            )
+        }
         refreshFromDb()
 
         val cfg = prefs.config.value

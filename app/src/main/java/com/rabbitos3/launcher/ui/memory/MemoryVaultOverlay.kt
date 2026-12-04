@@ -65,6 +65,7 @@ import com.rabbitos3.launcher.ui.components.safeTopAndCutoutPadding
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryVaultOverlay(
+    activeContext: String,
     geminiContext: String,
     livingPortrait: String,
     dailyAdvice: String,
@@ -75,6 +76,7 @@ fun MemoryVaultOverlay(
     studyTopics: String,
     isDistillingKnowledge: Boolean,
     isOnline: Boolean,
+    onClearActiveContext: () -> Unit,
     onSaveGeminiContext: (String) -> Unit,
     onAddThought: (String, String) -> Unit,
     onToggleThoughtDone: (Long, Boolean) -> Unit,
@@ -121,7 +123,7 @@ fun MemoryVaultOverlay(
                         color = cs.onBackground
                     )
                     Text(
-                        text = "Tus ideas organizadas, consejos y saber offline",
+                        text = "Contexto vivo, ideas organizadas y saber offline",
                         style = MaterialTheme.typography.bodyMedium,
                         fontSize = 12.sp,
                         color = cs.onSurfaceVariant
@@ -160,13 +162,70 @@ fun MemoryVaultOverlay(
 
             when (activeTab) {
                 0 -> {
-                    // Tab 0: Advice + Living Portrait + Organized Thoughts (Goals, Ideas, Tasks, Reflections)
+                    // Tab 0: Active Chat Context + Advice + Living Portrait + Organized Thoughts
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Rolling Natural Chat Context Card
+                        if (activeContext.isNotBlank()) {
+                            item(key = "active_context") {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = cs.secondaryContainer
+                                ) {
+                                    Column(modifier = Modifier.padding(15.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = cs.onSecondaryContainer,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Contexto activo del chat",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = cs.onSecondaryContainer
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = cs.surface.copy(alpha = 0.65f),
+                                                onClick = {
+                                                    onClearActiveContext()
+                                                    Toast.makeText(context, "Hilo de contexto reiniciado", Toast.LENGTH_SHORT).show()
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = "Reiniciar hilo",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = activeContext,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontSize = 12.sp,
+                                            color = cs.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Personalized Advice Card
                         item(key = "advice") {
                             Surface(

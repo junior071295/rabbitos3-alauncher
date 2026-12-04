@@ -17,14 +17,20 @@ import java.net.URL
 
 sealed interface GeminiStreamEvent {
     data class InteractionCreated(val interactionId: String) : GeminiStreamEvent
+    data class SearchActivity(val queries: List<String>) : GeminiStreamEvent
+    data class SearchCitations(val sources: List<String>) : GeminiStreamEvent
     data class TextDelta(val text: String) : GeminiStreamEvent
     data class Completed(val interactionId: String?) : GeminiStreamEvent
     data class Error(val message: String, val isInvalidPreviousId: Boolean = false) : GeminiStreamEvent
 }
 
 /**
- * Lightweight REST client for Google's Gemini Interactions API (v1).
- * Supports both real-time SSE streaming (for chat) and unary calls (for Justin's background reflection & web research).
+ * Lightweight REST client for Google's Gemini Interactions API (v1beta, Api-Revision: 2026-05-20).
+ * Supports:
+ * - Real-time SSE streaming with live Google Search grounding (`google_search` + `url_context`),
+ *   emitting live search queries & citations as they happen
+ * - Unary calls for Justin's context consolidation, memory evolution, and proactive web research
+ * - Gemini 3.8 Neural TTS (`gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts`) returning WAV audio
  */
 class GeminiInteractionsClient {
 
@@ -68,6 +74,7 @@ class GeminiInteractionsClient {
             }
 
             var capturedId: String? = null
+            val seenSources = LinkedHashSet<String>()
 
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 val dataBuffer = StringBuilder()
@@ -94,6 +101,15 @@ class GeminiInteractionsClient {
                                         onId = { id ->
                                             capturedId = id
                                             emit(GeminiStreamEvent.InteractionCreated(id))
+                                        },
+                                        onSearchQueries = { queries ->
+                                            emit(GeminiStreamEvent.SearchActivity(queries))
+                                        },
+                                        onCitations = { citations ->
+                                            val added = citations.filter { seenSources.add(it) }
+                                            if (added.isNotEmpty()) {
+                                                emit(GeminiStreamEvent.SearchCitations(seenSources.toList()))
+                                            }
                                         },
                                         onText = { chunk ->
                                             if (chunk.isNotEmpty()) {
@@ -124,8 +140,8 @@ class GeminiInteractionsClient {
     }.flowOn(Dispatchers.IO)
 
     /**
-     * Non-streaming unary Interactions API v1 call used by Justin's BackgroundLearningEngine
-     * for silent reflection, thought organization, and proactive Google Search web research.
+     * Non-streaming unary Interactions API call used by Justin's BackgroundLearningEngine
+     * for per-turn context consolidation, memory updates, and proactive Google Search research.
      */
     suspend fun createInteractionUnary(
         apiKey: String,
@@ -161,8 +177,12 @@ class GeminiInteractionsClient {
             }
 
             val responseBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val text = extractOutputTextFromSteps(responseBody)
-            Result.success(text)
+            val text = extractOutputText(responseBody)
+            if (text.isBlank()) {
+                Result.failure(IllegalStateException("Respuesta vacía de Gemini"))
+            } else {
+                Result.success(text)
+            }
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -182,7 +202,7 @@ class GeminiInteractionsClient {
         voice: String,
         style: String = "natural, warm, friendly conversational assistant"
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        val conn = openConnection(apiKey, streaming = false, endpoint = ENDPOINT_V1BETA).apply {
+        val conn = openConnection(apiKey, streaming = false).apply {
             readTimeout = 30_000
         }
         try {
@@ -254,14 +274,30 @@ class GeminiInteractionsClient {
 
     private fun extractOutputAudioFromSteps(rawJson: String): ByteArray? {
         val obj = JSONObject(rawJson)
-        val steps = obj.optJSONArray("steps") ?: return null
         var lastAudioB64: String? = null
-        for (i in 0 until steps.length()) {
-            val step = steps.optJSONObject(i) ?: continue
-            if (step.optString("type") == "model_output") {
-                val content = step.optJSONArray("content") ?: continue
-                for (j in 0 until content.length()) {
-                    val part = content.optJSONObject(j) ?: continue
+
+        val steps = obj.optJSONArray("steps")
+        if (steps != null) {
+            for (i in 0 until steps.length()) {
+                val step = steps.optJSONObject(i) ?: continue
+                if (step.optString("type") == "model_output") {
+                    val content = step.optJSONArray("content") ?: continue
+                    for (j in 0 until content.length()) {
+                        val part = content.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "audio") {
+                            val b64 = part.optString("data", "")
+                            if (b64.isNotBlank()) lastAudioB64 = b64
+                        }
+                    }
+                }
+            }
+        }
+
+        if (lastAudioB64 == null) {
+            val outputs = obj.optJSONArray("outputs")
+            if (outputs != null) {
+                for (i in 0 until outputs.length()) {
+                    val part = outputs.optJSONObject(i) ?: continue
                     if (part.optString("type") == "audio") {
                         val b64 = part.optString("data", "")
                         if (b64.isNotBlank()) lastAudioB64 = b64
@@ -274,16 +310,17 @@ class GeminiInteractionsClient {
 
     private fun openConnection(
         apiKey: String,
-        streaming: Boolean,
-        endpoint: String = ENDPOINT_V1
-    ): HttpURLConnection =
-        (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        streaming: Boolean
+    ): HttpURLConnection {
+        val targetUrl = if (streaming) "$ENDPOINT_V1BETA?alt=sse" else ENDPOINT_V1BETA
+        return (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             doInput = true
             connectTimeout = 20_000
             readTimeout = 90_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Api-Revision", API_REVISION)
             if (streaming) {
                 setRequestProperty("Accept", "text/event-stream")
             } else {
@@ -291,17 +328,35 @@ class GeminiInteractionsClient {
             }
             setRequestProperty("x-goog-api-key", apiKey.trim())
         }
+    }
 
-    private fun extractOutputTextFromSteps(rawJson: String): String {
+    private fun extractOutputText(rawJson: String): String {
         val obj = JSONObject(rawJson)
-        val steps = obj.optJSONArray("steps") ?: return ""
         val sb = StringBuilder()
-        for (i in 0 until steps.length()) {
-            val step = steps.optJSONObject(i) ?: continue
-            if (step.optString("type") == "model_output") {
-                val content = step.optJSONArray("content") ?: continue
-                for (j in 0 until content.length()) {
-                    val part = content.optJSONObject(j) ?: continue
+
+        // New Interactions API schema (`steps[]`)
+        val steps = obj.optJSONArray("steps")
+        if (steps != null) {
+            for (i in 0 until steps.length()) {
+                val step = steps.optJSONObject(i) ?: continue
+                if (step.optString("type") == "model_output") {
+                    val content = step.optJSONArray("content") ?: continue
+                    for (j in 0 until content.length()) {
+                        val part = content.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "text") {
+                            sb.append(part.optString("text", ""))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Legacy fallback (`outputs[]`) in case server returns older revision
+        if (sb.isEmpty()) {
+            val outputs = obj.optJSONArray("outputs")
+            if (outputs != null) {
+                for (i in 0 until outputs.length()) {
+                    val part = outputs.optJSONObject(i) ?: continue
                     if (part.optString("type") == "text") {
                         sb.append(part.optString("text", ""))
                     }
@@ -315,6 +370,8 @@ class GeminiInteractionsClient {
         eventName: String?,
         rawJson: String,
         onId: suspend (String) -> Unit,
+        onSearchQueries: suspend (List<String>) -> Unit,
+        onCitations: suspend (List<String>) -> Unit,
         onText: suspend (String) -> Unit,
         onCompleted: suspend (String?) -> Unit,
         onError: suspend (String) -> Unit
@@ -323,32 +380,50 @@ class GeminiInteractionsClient {
         val eventType = obj.optString("event_type").ifBlank { eventName.orEmpty() }
 
         when (eventType) {
-            "interaction.created" -> {
+            "interaction.created", "interaction.start" -> {
                 val id = obj.optJSONObject("interaction")?.optString("id")?.takeIf { it.isNotBlank() }
+                    ?: obj.optString("id").takeIf { it.isNotBlank() }
                 if (id != null) onId(id)
             }
             "step.start" -> {
                 val step = obj.optJSONObject("step") ?: return
-                if (step.optString("type") == "model_output") {
-                    val content = step.optJSONArray("content") ?: return
-                    for (i in 0 until content.length()) {
-                        val item = content.optJSONObject(i) ?: continue
-                        if (item.optString("type") == "text") {
-                            val text = item.optString("text", "")
-                            if (text.isNotEmpty()) onText(text)
+                when (step.optString("type")) {
+                    "google_search_call" -> {
+                        val queries = extractQueriesFromObject(step)
+                        onSearchQueries(queries)
+                    }
+                    "model_output" -> {
+                        val content = step.optJSONArray("content") ?: return
+                        for (i in 0 until content.length()) {
+                            val item = content.optJSONObject(i) ?: continue
+                            if (item.optString("type") == "text") {
+                                val text = item.optString("text", "")
+                                if (text.isNotEmpty()) onText(text)
+                                val cites = extractCitationTitles(item.optJSONArray("annotations"))
+                                if (cites.isNotEmpty()) onCitations(cites)
+                            }
                         }
                     }
                 }
             }
-            "step.delta" -> {
+            "step.delta", "content.delta" -> {
                 val delta = obj.optJSONObject("delta") ?: return
-                if (delta.optString("type") == "text") {
-                    val text = delta.optString("text", "")
-                    if (text.isNotEmpty()) onText(text)
+                when (delta.optString("type")) {
+                    "google_search_call" -> {
+                        val queries = extractQueriesFromObject(delta)
+                        if (queries.isNotEmpty()) onSearchQueries(queries)
+                    }
+                    "text" -> {
+                        val text = delta.optString("text", "")
+                        if (text.isNotEmpty()) onText(text)
+                        val cites = extractCitationTitles(delta.optJSONArray("annotations"))
+                        if (cites.isNotEmpty()) onCitations(cites)
+                    }
                 }
             }
-            "interaction.completed" -> {
+            "interaction.completed", "interaction.complete" -> {
                 val id = obj.optJSONObject("interaction")?.optString("id")?.takeIf { it.isNotBlank() }
+                    ?: obj.optString("id").takeIf { it.isNotBlank() }
                 onCompleted(id)
             }
             "error" -> {
@@ -357,6 +432,44 @@ class GeminiInteractionsClient {
                 onError(msg)
             }
         }
+    }
+
+    private fun extractQueriesFromObject(obj: JSONObject): List<String> {
+        val result = mutableListOf<String>()
+        val args = obj.optJSONObject("arguments")
+        val queriesArr = args?.optJSONArray("queries") ?: obj.optJSONArray("queries")
+        if (queriesArr != null) {
+            for (i in 0 until queriesArr.length()) {
+                val q = queriesArr.optString(i, "").trim()
+                if (q.isNotBlank()) result.add(q)
+            }
+        }
+        val contentArr = obj.optJSONArray("content")
+        if (contentArr != null) {
+            for (i in 0 until contentArr.length()) {
+                val q = contentArr.optJSONObject(i)?.optString("text", "")?.trim().orEmpty()
+                if (q.isNotBlank()) result.add(q)
+            }
+        }
+        return result.distinct()
+    }
+
+    private fun extractCitationTitles(annotations: JSONArray?): List<String> {
+        if (annotations == null) return emptyList()
+        val titles = mutableListOf<String>()
+        for (i in 0 until annotations.length()) {
+            val ann = annotations.optJSONObject(i) ?: continue
+            val type = ann.optString("type", "")
+            if (type.isBlank() || type == "url_citation") {
+                val title = ann.optString("title", "").trim()
+                    .ifBlank {
+                        val url = ann.optString("url", ann.optString("uri", ""))
+                        runCatching { URL(url).host.removePrefix("www.") }.getOrDefault("")
+                    }
+                if (title.isNotBlank()) titles.add(title)
+            }
+        }
+        return titles.distinct()
     }
 
     private fun buildRequestJson(
@@ -401,12 +514,13 @@ class GeminiInteractionsClient {
         }
 
         if (enableGoogleSearch) {
-            root.put(
-                "tools",
-                JSONArray().apply {
-                    put(JSONObject().apply { put("type", "google_search") })
+            val tools = JSONArray().apply {
+                put(JSONObject().apply { put("type", "google_search") })
+                if (URL_REGEX.containsMatchIn(userText)) {
+                    put(JSONObject().apply { put("type", "url_context") })
                 }
-            )
+            }
+            root.put("tools", tools)
         }
 
         return root
@@ -426,7 +540,8 @@ class GeminiInteractionsClient {
     }
 
     private companion object {
-        const val ENDPOINT_V1 = "https://generativelanguage.googleapis.com/v1/interactions"
         const val ENDPOINT_V1BETA = "https://generativelanguage.googleapis.com/v1beta/interactions"
+        const val API_REVISION = "2026-05-20"
+        val URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
     }
 }
